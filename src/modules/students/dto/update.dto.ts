@@ -64,7 +64,7 @@ export class UpdateStudentDto {
     @ApiPropertyOptional({ type: [Number], example: [1, 2] })
 @IsOptional()
 @Transform(({ value }) => {
-  if (!value) return [];
+  if (value === undefined || value === null) return undefined;
   if (typeof value === "string") return value.split(",").map((v) => Number(v.trim()));
   if (Array.isArray(value)) return value.map((v) => Number(v));
   return [];
