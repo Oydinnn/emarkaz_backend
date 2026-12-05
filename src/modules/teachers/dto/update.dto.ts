@@ -2,6 +2,7 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
 import { IsDateString, IsOptional, IsString, Matches } from "class-validator";
+import { IsValidBirthDate } from "src/common/validators/birth-date.validator";
 
 export class UpdateTeacherDto {
   @ApiPropertyOptional({ example: "Ali Valiyev" })
@@ -22,6 +23,7 @@ export class UpdateTeacherDto {
   @ApiPropertyOptional({ example: "2000-01-31" })
   @IsOptional()
   @IsDateString()
+  @IsValidBirthDate(16, 100)
   birth_date?: string;
 
   @ApiPropertyOptional({ example: "Toshkent sh. Chilonzor tumani" })
