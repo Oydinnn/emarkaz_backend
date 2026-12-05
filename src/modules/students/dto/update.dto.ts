@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from "@nestjs/swagger"
 import { StudentStatus } from "@prisma/client"
 import { Transform } from "class-transformer"
 import { IsDateString, IsEmail, IsEnum, IsMobilePhone, IsOptional, IsString } from "class-validator"
+import { UsernameField } from "src/common/utills/username"
 
 
 export class UpdateStudentDto {
@@ -9,6 +10,10 @@ export class UpdateStudentDto {
     @IsOptional()
     @IsString()
     full_name?: string
+
+    @IsOptional()
+    @UsernameField()
+    username?: string;
 
     @ApiPropertyOptional()
     @IsOptional()

@@ -2,12 +2,16 @@ import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger"
 import { Transform } from "class-transformer"
 import { IsDateString, IsMobilePhone, IsOptional, IsString, Matches, MinLength } from "class-validator"
 import { IsValidBirthDate } from "src/common/validators/birth-date.validator"
+import { UsernameField } from "src/common/utills/username"
 
 
 export class CreateTeacherDto {
     @ApiProperty()
     @IsString()
     full_name: string
+    
+    @UsernameField()
+    username: string
 
     // Parolni admin o'zi belgilaydi
     @ApiProperty({ example: "Teacher123" })

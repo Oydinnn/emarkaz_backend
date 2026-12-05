@@ -2,6 +2,7 @@
 import { ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
 import { IsDateString, IsOptional, IsString, Matches } from "class-validator";
+import { UsernameField } from "src/common/utills/username";
 import { IsValidBirthDate } from "src/common/validators/birth-date.validator";
 
 export class UpdateTeacherDto {
@@ -9,6 +10,10 @@ export class UpdateTeacherDto {
   @IsOptional()
   @IsString()
   full_name?: string;
+
+  @IsOptional()
+  @UsernameField()
+  username?: string;
 
   @ApiPropertyOptional({ example: "StrongPass123" })
   @IsOptional()

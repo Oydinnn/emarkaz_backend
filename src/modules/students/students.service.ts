@@ -13,8 +13,11 @@ import { EmailService } from "src/common/email/email.service";
 import { filterDto } from "./dto/search";
 import { UpdateStudentDto } from "./dto/update.dto";
 import { CreateHomeworkAnswerDto } from "./dto/createHomeworkAnswer.dto";
-import { Role } from "@prisma/client";
 import { currentBranchId } from "src/common/tenant/tenant.context";
+import {
+  assertUsernameFree,
+  normalizeUsername,
+} from "src/common/utills/username";
 
 @Injectable()
 export class StudentsService {
@@ -23,46 +26,45 @@ export class StudentsService {
     private emailService: EmailService,
   ) {}
 
-  // ✅ 1. getMyGroups
-  async getMyGroups(currentUser: { id: number}) {
+  // 1. getMyGroups
+  async getMyGroups(currentUser: { id: number }) {
     const myGroups = await this.prisma.studentGroup.findMany({
       where: {
         student_id: currentUser.id,
       },
-      select:{
-        groups:{
-          select:{
+      select: {
+        groups: {
+          select: {
             id: true,
             name: true,
-            status:true,
-            start_date:true,
+            status: true,
+            start_date: true,
             week_day: true,
             start_time: true,
-            courses:{
-              select:{
+            courses: {
+              select: {
                 name: true,
                 duration_hours: true,
-              }
+              },
             },
-            _count:{
-              select:{
+            _count: {
+              select: {
                 groupTeachers: true,
-              }
+              },
             },
-            groupTeachers:{
-              select:{
-                teacher:{
-                  select:{
-                    id:true,
-                    full_name:true,
-                    
-                  }
-                }
-              }
-            } 
-          }
-        }
-      }
+            groupTeachers: {
+              select: {
+                teacher: {
+                  select: {
+                    id: true,
+                    full_name: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     });
 
     const formattedGroup = myGroups.map((el) => ({
@@ -74,13 +76,13 @@ export class StudentsService {
       status: el.groups.status,
       weekDay: el.groups.week_day,
       startTime: el.groups.start_time,
-      teachers: el.groups.groupTeachers.map(teacher => ({
+      teachers: el.groups.groupTeachers.map((teacher) => ({
         full_name: teacher.teacher.full_name,
         week_day: el.groups.week_day,
         role: "TEACHER",
         start_time: el.groups.start_time,
         duration_hours: el.groups.courses.duration_hours,
-      }))
+      })),
     }));
 
     return {
@@ -89,7 +91,7 @@ export class StudentsService {
     };
   }
 
-  // ✅ 2. getAllStudents - full_name bilan
+  // 2. getAllStudents
   async getAllStudents(pagination: PaginationDto, search: filterDto) {
     const { page, limit } = pagination;
     const { full_name, phone, status } = search;
@@ -108,7 +110,8 @@ export class StudentsService {
       where: searchWhere,
       select: {
         id: true,
-        full_name: true, // ✅ full_name
+        full_name: true,
+        username: true,
         phone: true,
         photo: true,
         email: true,
@@ -142,6 +145,7 @@ export class StudentsService {
       return {
         id: student.id,
         full_name: student.full_name,
+        username: student.username,
         photo: student.photo,
         phone: student.phone,
         email: student.email,
@@ -152,7 +156,6 @@ export class StudentsService {
         groups: student.studentGroups.map((group) => group.groups),
       };
     });
-    
 
     return {
       success: true,
@@ -166,9 +169,10 @@ export class StudentsService {
     };
   }
 
-  // ✅ 3. createStudent - full_name bilan
+  // 3. createStudent
   async createStudent(payload: CreateStudentDto, filename?: string) {
-    const { groups, ...rest } = payload;
+    const { groups } = payload;
+    const username = normalizeUsername(payload.username);
 
     const existStudent = await this.prisma.student.findFirst({
       where: {
@@ -182,11 +186,14 @@ export class StudentsService {
       );
     }
 
+    await assertUsernameFree(this.prisma.$raw(), username);
+
     const hashPass = await bcrypt.hash(payload.password, 10);
 
     const student = await this.prisma.student.create({
       data: {
-        full_name: payload.full_name, // ✅ full_name
+        full_name: payload.full_name,
+        username,
         photo: filename ?? null,
         phone: payload.phone,
         birth_date: new Date(payload.birth_date),
@@ -198,36 +205,39 @@ export class StudentsService {
     });
 
     if (groups && groups.length > 0) {
-  const validGroups = groups.filter((id) => !isNaN(id) && id > 0);
-  if (validGroups.length > 0) {
-    await this.prisma.studentGroup.createMany({
-      data: validGroups.map((group_id) => ({
-        student_id: student.id,
-        group_id,
-      })),
-    });
-  }
-}
+      const validGroups = groups.filter((id) => !isNaN(id) && id > 0);
+      if (validGroups.length > 0) {
+        await this.prisma.studentGroup.createMany({
+          data: validGroups.map((group_id) => ({
+            student_id: student.id,
+            group_id,
+          })),
+        });
+      }
+    }
+
     return {
       success: true,
       message: "Student created successfully",
       data: {
         id: student.id,
         full_name: student.full_name,
+        username: student.username,
         email: student.email,
         phone: student.phone,
-        groups: groups ?? []
+        groups: groups ?? [],
       },
     };
   }
 
-  // ✅ 4. getStudentById - full_name bilan
+  // 4. getStudentById
   async getStudentById(id: number) {
     const student = await this.prisma.student.findUnique({
       where: { id, status: StudentStatus.active },
       select: {
         id: true,
-        full_name: true, // ✅ full_name
+        full_name: true,
+        username: true,
         phone: true,
         photo: true,
         email: true,
@@ -257,9 +267,13 @@ export class StudentsService {
     };
   }
 
-  // ✅ 5. updateStudent - full_name bilan
-  async updateStudent(id: number, payload: UpdateStudentDto, filename?: string) {
-    const { status, groups, ...rest } = payload;
+  // 5. updateStudent
+  async updateStudent(
+    id: number,
+    payload: UpdateStudentDto,
+    filename?: string,
+  ) {
+    const { groups } = payload;
 
     const student = await this.prisma.student.findUnique({
       where: { id },
@@ -269,39 +283,47 @@ export class StudentsService {
       throw new NotFoundException("Student not found");
     }
 
-
     const updateData: any = {};
+
+    if (payload.username) {
+      const username = normalizeUsername(payload.username);
+      if (username !== student.username) {
+        await assertUsernameFree(this.prisma.$raw(), username, {
+          kind: "student",
+          id,
+        });
+        updateData.username = username;
+      }
+    }
 
     if (payload.full_name) updateData.full_name = payload.full_name;
     if (payload.email) updateData.email = payload.email;
     if (payload.phone) updateData.phone = payload.phone;
     if (payload.address) updateData.address = payload.address;
-    if(payload.status) updateData.status = payload.status;
+    if (payload.status) updateData.status = payload.status;
     if (payload.birth_date)
       updateData.birth_date = new Date(payload.birth_date);
     if (filename) updateData.photo = filename;
-    
 
     if (payload.password) {
       updateData.password = await bcrypt.hash(payload.password, 10);
     }
 
-    const updatedStudent = await this.prisma.student.update({
-      where: { id },
-      data: updateData,
-    });
-
-     if (groups && Array.isArray(groups)) {
-    await this.prisma.studentGroup.deleteMany({ where: { student_id: id } });
-    const validGroups = groups.filter((gId) => !isNaN(gId) && gId > 0);
-    if (validGroups.length > 0) {
-      await this.prisma.studentGroup.createMany({
-        data: validGroups.map((group_id) => ({ student_id: id, group_id })),
+    const { password: _pw, ...updatedStudent } =
+      await this.prisma.student.update({
+        where: { id },
+        data: updateData,
       });
-    }
-  }
 
-    
+    if (groups && Array.isArray(groups)) {
+      await this.prisma.studentGroup.deleteMany({ where: { student_id: id } });
+      const validGroups = groups.filter((gId) => !isNaN(gId) && gId > 0);
+      if (validGroups.length > 0) {
+        await this.prisma.studentGroup.createMany({
+          data: validGroups.map((group_id) => ({ student_id: id, group_id })),
+        });
+      }
+    }
 
     return {
       success: true,
@@ -310,22 +332,17 @@ export class StudentsService {
     };
   }
 
-
-
-//   
-
-    async toggleStatus(id: number, status: StudentStatus) {
+  async toggleStatus(id: number, status: StudentStatus) {
     const student = await this.prisma.student.findUnique({ where: { id } });
     if (!student) throw new NotFoundException(`Student topilmadi`);
 
     return this.prisma.student.update({
-        where: { id },
-        data: { status }, // faqat status yangilanadi
+      where: { id },
+      data: { status },
     });
-    }
-  
+  }
 
-  // ✅ 6. deleteStudent
+  // 6. deleteStudent
   async deleteStudent(id: number) {
     const student = await this.prisma.student.findUnique({
       where: { id },
@@ -335,7 +352,7 @@ export class StudentsService {
       throw new NotFoundException("Student not found");
     }
 
-    const deletedStudent = await this.prisma.student.update({
+    await this.prisma.student.update({
       where: { id },
       data: { status: StudentStatus.inactive },
     });
@@ -354,19 +371,20 @@ export class StudentsService {
     };
   }
 
-  // ✅ 7. Qo'shimcha: search by full_name
+  // 7. searchStudents
   async searchStudents(search: string) {
     const students = await this.prisma.student.findMany({
       where: {
         status: StudentStatus.active,
         full_name: {
           contains: search,
-          mode: "insensitive", // katta/kichik harf farqi yo'q
+          mode: "insensitive",
         },
       },
       select: {
         id: true,
         full_name: true,
+        username: true,
         phone: true,
         email: true,
         photo: true,
@@ -380,48 +398,56 @@ export class StudentsService {
     };
   }
 
-
-
-   async createHomeworkAnswer(homeworkId: number, currentUser:{id:number}, payload: CreateHomeworkAnswerDto, filenames: string[] = []){
+  async createHomeworkAnswer(
+    homeworkId: number,
+    currentUser: { id: number },
+    payload: CreateHomeworkAnswerDto,
+    filenames: string[] = [],
+  ) {
     const existHomework = await this.prisma.homework.findFirst({
-      where:{
+      where: {
         id: homeworkId,
-      }
-    })
-    if(!existHomework){
-      throw new NotFoundException("Homework not found with this id")
+      },
+    });
+    if (!existHomework) {
+      throw new NotFoundException("Homework not found with this id");
     }
 
     const isMember = await this.prisma.studentGroup.findFirst({
-      where: { student_id: currentUser.id, group_id: existHomework.group_id, status: "active" },
-    })
-    if(!isMember){
-      throw new NotFoundException("Homework not found with this id")
+      where: {
+        student_id: currentUser.id,
+        group_id: existHomework.group_id,
+        status: "active",
+      },
+    });
+    if (!isMember) {
+      throw new NotFoundException("Homework not found with this id");
     }
 
-    const existHomeworkAnswer = await this.prisma.homeworkAnswerStudent.findFirst({
-      where:{
-        homework_id: homeworkId,
-        student_id: currentUser.id,
-      }
-    })
+    const existHomeworkAnswer =
+      await this.prisma.homeworkAnswerStudent.findFirst({
+        where: {
+          homework_id: homeworkId,
+          student_id: currentUser.id,
+        },
+      });
 
-    if(existHomeworkAnswer){  
-      throw new ConflictException("You have already answered this homework")
+    if (existHomeworkAnswer) {
+      throw new ConflictException("You have already answered this homework");
     }
 
     await this.prisma.homeworkAnswerStudent.create({
-      data:{
+      data: {
         homework_id: homeworkId,
         student_id: currentUser.id,
         title: payload.title,
         file: filenames.length ? JSON.stringify(filenames) : null,
-      }
-    })
+      },
+    });
 
     return {
       success: true,
-      message: "Homework answer recorded"
-    }
-}
+      message: "Homework answer recorded",
+    };
+  }
 }

@@ -1,12 +1,16 @@
 import { ApiProperty } from "@nestjs/swagger"
 import { Role } from "@prisma/client"
 import { IsEmail, IsEnum, IsMobilePhone, IsNotEmpty, IsString, IsStrongPassword } from "class-validator"
+import { UsernameField } from "src/common/utills/username"
 
 export class CreateAdminDto {
     @ApiProperty()
     @IsString()
     @IsNotEmpty()
     first_name: string
+
+    @UsernameField()
+    username: string
 
     @ApiProperty()
     @IsString()
