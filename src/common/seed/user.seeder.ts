@@ -12,19 +12,18 @@ export default class UserSeeder implements OnModuleInit {
   }
 
   async seedSuperAdmin() {
-    // SUPERADMIN hech qaysi filialga tegishli emas (branch_id = null), shuning uchun xom klient
     const raw = this.prisma.$raw();
-    const phone = "+998901234567";
+    const phone = process.env.SEED_ADMIN_PHONE;
+    const password = process.env.SEED_ADMIN_PASSWORD;
+
+    if (!phone || !password) {
+      Logger.warn("SEED_ADMIN_PHONE yoki SEED_ADMIN_PASSWORD yo'q: SUPERADMIN yaratilmadi");
+      return;
+    }
 
     const exist = await raw.user.findFirst({ where: { phone, branch_id: null } });
     if (exist) {
       Logger.log("✅ SUPERADMIN already exists");
-      return;
-    }
-
-    const password = process.env.SEED_ADMIN_PASSWORD;
-    if (!password) {
-      Logger.warn("SEED_ADMIN_PASSWORD yo'q: SUPERADMIN yaratilmadi");
       return;
     }
 

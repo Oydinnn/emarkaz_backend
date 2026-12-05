@@ -1,4 +1,5 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateBranchDto } from "./dto/create.dto";
 import { UpdateBranchDto } from "./dto/update.dto";
@@ -20,6 +21,30 @@ export class BranchesService {
     return {
       success: true,
       data: branches,
+    };
+  }
+
+  async getBranchesStats() {
+    const branches = await this.raw.branch.findMany({
+      orderBy: { id: "asc" },
+      include: {
+        _count: {
+          select: { groups: true, students: true, teachers: true, courses: true },
+        },
+      },
+    });
+
+    return {
+      success: true,
+      data: branches.map(({ _count, ...branch }) => ({
+        ...branch,
+        stats: {
+          groups: _count.groups,
+          students: _count.students,
+          teachers: _count.teachers,
+          courses: _count.courses,
+        },
+      })),
     };
   }
 
@@ -79,6 +104,28 @@ export class BranchesService {
       success: true,
       message: "Filial yangilandi",
       data: updated,
+    };
+  }
+
+  async deleteBranch(id: number) {
+    const branch = await this.raw.branch.findUnique({ where: { id } });
+    if (!branch) throw new NotFoundException("Filial topilmadi");
+
+    try {
+      await this.raw.branch.delete({ where: { id } });
+    } catch (e) {
+      // Filialga bog'langan foydalanuvchi, guruh, talaba va h.k. bo'lsa
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003") {
+        throw new ConflictException(
+          "Bu filialga bog'langan ma'lumotlar bor. O'chirish o'rniga holatini inactive qiling",
+        );
+      }
+      throw e;
+    }
+
+    return {
+      success: true,
+      message: "Filial o'chirildi",
     };
   }
 }

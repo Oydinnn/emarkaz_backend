@@ -1,70 +1,69 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { PrismaService } from 'src/core/database/prisma.service';
 import { CreateAdminDto } from './dto/create.admin.dto';
-import * as bcrypt from "bcrypt"
+import * as bcrypt from "bcrypt";
 import { Role, Status } from '@prisma/client';
 
 @Injectable()
 export class UsersService {
     constructor(private prisma: PrismaService) { }
 
-    async getAllAdmins(){
+    async getAllAdmins() {
         const admins = await this.prisma.user.findMany({
-            where:{
-                status:Status.active,
+            where: {
+                status: Status.active,
                 role: Role.ADMIN
             },
-            select:{
-                id:true,
-                first_name:true,
-                last_name:true,
-                email:true,
-                phone:true,
-                photo:true,
-                role:true,
-
+            select: {
+                id: true,
+                first_name: true,
+                last_name: true,
+                email: true,
+                phone: true,
+                photo: true,
+                role: true,
             }
-        })
+        });
 
         return {
-            success:true,
-            data:admins
-        }
+            success: true,
+            data: admins
+        };
     }
 
-    async createAdmin(payload : CreateAdminDto) {
+    async createAdmin(payload: CreateAdminDto) {
         const adminExists = await this.prisma.user.findFirst({
-            where:{
-                OR:[
-                    {phone:payload.phone},
-                    {email:payload.email}
+            where: {
+                OR: [
+                    { phone: payload.phone },
+                    { email: payload.email }
                 ]
-                
             }
-        })
+        });
 
-        if(adminExists) throw new ConflictException()
+        if (adminExists) throw new ConflictException();
 
-        const hashPass = await bcrypt.hash(payload.password,10)
+        const hashPass = await bcrypt.hash(payload.password, 10);
 
         await this.prisma.user.create({
-            data:{
+            data: {
                 ...payload,
-                role:Role.ADMIN,
-                password:hashPass
+                role: Role.ADMIN,
+                password: hashPass
             }
-        })
+        });
 
         return {
-            success:true,
-            message:"create admin successfully"
-        }
+            success: true,
+            message: "create admin successfully"
+        };
     }
 
     async getMe(userId: number, role: string) {
         let profile: any = null;
         if (role === Role.SUPERADMIN || role === Role.ADMIN) {
-            const user = await this.prisma.user.findUnique({
+            // Tokendagi id bo'yicha, tenant filtrisiz (SUPERADMIN'ning branch_id si null)
+            const user = await this.prisma.$raw().user.findUnique({
                 where: { id: userId }
             });
             if (user) {
@@ -160,6 +159,4 @@ export class UsersService {
             }
         };
     }
-
 }
-

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation } from "@nestjs/swagger";
 import { Role } from "@prisma/client";
 import { Roles } from "src/common/decorators/role";
@@ -19,6 +19,15 @@ export class BranchesController {
   @Get()
   getAllBranches() {
     return this.branchesService.getAllBranches();
+  }
+
+  // MUHIM: ":id" dan oldin turishi shart, aks holda "stats" ParseIntPipe'ga tushadi
+  @ApiOperation({ summary: `Branches stats | ${Role.SUPERADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN)
+  @Get("stats")
+  getBranchesStats() {
+    return this.branchesService.getBranchesStats();
   }
 
   @ApiOperation({ summary: `${Role.SUPERADMIN}` })
@@ -46,5 +55,13 @@ export class BranchesController {
     @Body() payload: UpdateBranchDto,
   ) {
     return this.branchesService.updateBranch(id, payload);
+  }
+
+  @ApiOperation({ summary: `Delete branch | ${Role.SUPERADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN)
+  @Delete(":id")
+  deleteBranch(@Param("id", ParseIntPipe) id: number) {
+    return this.branchesService.deleteBranch(id);
   }
 }
