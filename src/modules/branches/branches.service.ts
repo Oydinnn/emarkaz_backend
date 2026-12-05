@@ -111,6 +111,13 @@ export class BranchesService {
     const branch = await this.raw.branch.findUnique({ where: { id } });
     if (!branch) throw new NotFoundException("Filial topilmadi");
 
+    const admins = await this.raw.user.count({ where: { branch_id: id } });
+    if (admins > 0) {
+      throw new ConflictException(
+        "Bu filialda adminlar bor. O'chirish o'rniga holatini inactive qiling",
+      );
+    }
+
     try {
       await this.raw.branch.delete({ where: { id } });
     } catch (e) {
