@@ -22,10 +22,15 @@ import { FilesModule } from './modules/files/files.module';
 import { RedisModule } from './common/redis/redis.module';
 import { BranchesModule } from './modules/branches/branches.module';
 import { JwtModule } from '@nestjs/jwt';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 
 
 @Module({
   imports: [
+    // Umumiy chegara: bitta IP uchun daqiqada 100 so'rov (login uchun qattiqroq, auth.controller.ts da)
+    ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
+
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],
@@ -37,12 +42,12 @@ import { JwtModule } from '@nestjs/jwt';
       rootPath: join(process.cwd(), "src", "uploads"),
       serveRoot: "/files"
     }),
-    
+
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
     }),
-    
+
     // ✅ MAILER MODULNI QO'SHING
     MailerModule.forRootAsync({
       imports: [ConfigModule],
@@ -69,10 +74,10 @@ import { JwtModule } from '@nestjs/jwt';
       }),
       inject: [ConfigService],
     }),
-    
+
     // ✅ EMAIL MODULNI QO'SHING
     EmailModule,
-    
+
     AuthModule,
     PrismaModule,
     UsersModule,
@@ -89,5 +94,6 @@ import { JwtModule } from '@nestjs/jwt';
     RedisModule,
     BranchesModule,
   ],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule { }
