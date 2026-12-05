@@ -21,6 +21,7 @@ export class UsersService {
                 first_name: true,
                 last_name: true,
                 username: true,
+                branch_id: true,
                 phone: true,
                 photo: true,
                 role: true,
