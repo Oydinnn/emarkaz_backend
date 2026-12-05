@@ -19,11 +19,6 @@ export class CreateStudentDto {
     @ApiProperty()
     @IsMobilePhone()
     phone: string
-
-    @ApiProperty()
-    @IsEmail()
-    email: string
-
     @ApiProperty()
     @IsDateString()
     birth_date: string

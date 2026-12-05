@@ -188,7 +188,6 @@ export class GroupsService {
             id: true,
             full_name: true,
             phone: true,
-            email: true,
             photo: true,
             birth_date: true,
             created_at: true,

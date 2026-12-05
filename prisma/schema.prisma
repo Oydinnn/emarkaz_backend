@@ -91,7 +91,6 @@ model User {
   role       Role
   phone      String
   username   String?  @unique
-  email      String
   address    String
   photo      String?
   status     Status   @default(active)
@@ -105,7 +104,6 @@ model User {
   homeworkResults HomeworkResult[]
 
   @@unique([branch_id, phone])
-  @@unique([branch_id, email])
   @@index([branch_id])
 }
 
@@ -116,7 +114,6 @@ model Student {
   password   String
   phone      String
   username   String?  @unique
-  email      String?
   birth_date DateTime
   address    String
   photo      String?
@@ -130,7 +127,6 @@ model Student {
   homeworkAnswerStudents HomeworkAnswerStudent[]
 
   @@unique([branch_id, phone])
-  @@unique([branch_id, email])
   @@index([branch_id])
 }
 
@@ -141,7 +137,6 @@ model Teacher {
   password   String
   phone      String
   username   String?  @unique
-  email      String?
   address    String
   birth_date DateTime?
   photo      String?
@@ -157,7 +152,6 @@ model Teacher {
   groupTeachers   GroupTeacher[]
 
   @@unique([branch_id, phone])
-  @@unique([branch_id, email])
   @@index([branch_id])
 }
 

@@ -11,7 +11,6 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 interface Account {
     kind: 'user' | 'student' | 'teacher';
     id: number;
-    email: string | null;
     password: string;
     role: Role;
     branch_id: number | null;
@@ -42,8 +41,8 @@ export class AuthService {
         return null;
     }
 
-    private pick(r: { id: number; email: string | null; password: string; branch_id: number | null }) {
-        return { id: r.id, email: r.email, password: r.password, branch_id: r.branch_id };
+    private pick(r: { id: number; password: string; branch_id: number | null }) {
+        return { id: r.id, password: r.password, branch_id: r.branch_id };
     }
 
     async userLogin(payload: LoginDto) {
@@ -63,7 +62,7 @@ export class AuthService {
             if (!branch || branch.status !== Status.active) throw fail();
         }
 
-        const tokenPayload = { id: acc.id, email: acc.email, role: acc.role, branch_id: acc.branch_id };
+        const tokenPayload = { id: acc.id, role: acc.role, branch_id: acc.branch_id };
         return {
             success: true,
             message: "Tizimga muvaffaqiyatli kirdingiz",

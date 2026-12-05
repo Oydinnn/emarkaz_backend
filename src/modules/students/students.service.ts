@@ -114,7 +114,6 @@ export class StudentsService {
         username: true,
         phone: true,
         photo: true,
-        email: true,
         address: true,
         birth_date: true,
         created_at: true,
@@ -148,7 +147,6 @@ export class StudentsService {
         username: student.username,
         photo: student.photo,
         phone: student.phone,
-        email: student.email,
         status: student.status,
         address: student.address,
         birth_date: student.birth_date,
@@ -176,13 +174,13 @@ export class StudentsService {
 
     const existStudent = await this.prisma.student.findFirst({
       where: {
-        OR: [{ phone: payload.phone }, { email: payload.email }],
+        OR: [{ phone: payload.phone }],
       },
     });
 
     if (existStudent) {
       throw new ConflictException(
-        "Student with this phone or email already exists",
+        "Student with this phone already exists",
       );
     }
 
@@ -197,7 +195,6 @@ export class StudentsService {
         photo: filename ?? null,
         phone: payload.phone,
         birth_date: new Date(payload.birth_date),
-        email: payload.email,
         password: hashPass,
         address: payload.address,
         branch_id: currentBranchId(),
@@ -223,7 +220,6 @@ export class StudentsService {
         id: student.id,
         full_name: student.full_name,
         username: student.username,
-        email: student.email,
         phone: student.phone,
         groups: groups ?? [],
       },
@@ -240,7 +236,6 @@ export class StudentsService {
         username: true,
         phone: true,
         photo: true,
-        email: true,
         address: true,
         birth_date: true,
         studentGroups: {
@@ -297,7 +292,6 @@ export class StudentsService {
     }
 
     if (payload.full_name) updateData.full_name = payload.full_name;
-    if (payload.email) updateData.email = payload.email;
     if (payload.phone) updateData.phone = payload.phone;
     if (payload.address) updateData.address = payload.address;
     if (payload.status) updateData.status = payload.status;
@@ -386,7 +380,6 @@ export class StudentsService {
         full_name: true,
         username: true,
         phone: true,
-        email: true,
         photo: true,
       },
       take: 10,

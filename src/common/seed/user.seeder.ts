@@ -33,7 +33,6 @@ export default class UserSeeder implements OnModuleInit {
         last_name: "Admin",
         phone,
         password: await bcrypt.hash(password, 10),
-        email: process.env.SEED_ADMIN_EMAIL || "admin@example.com",
         address: "Toshkent",
         role: Role.SUPERADMIN,
         status: "active",

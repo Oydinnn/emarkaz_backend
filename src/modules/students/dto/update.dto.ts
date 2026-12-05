@@ -25,13 +25,6 @@ export class UpdateStudentDto {
     @IsMobilePhone()
     @Transform(({ value }) => value === '' ? undefined : value)
     phone?: string
-
-    @ApiPropertyOptional()
-    @IsOptional()
-    @IsEmail()
-    @Transform(({ value }) => value === '' ? undefined : value)
-    email?: string
-
     @ApiPropertyOptional()
     @IsOptional()
     @IsDateString()

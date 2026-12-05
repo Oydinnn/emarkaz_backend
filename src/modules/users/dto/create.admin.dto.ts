@@ -24,12 +24,6 @@ export class CreateAdminDto {
     @ApiProperty()
     @IsMobilePhone("uz-UZ")
     phone: string
-
-    @ApiProperty()
-    @IsEmail()
-    @IsNotEmpty()
-    email: string
-
     @ApiProperty()
     @IsString()
     @IsNotEmpty()

@@ -3,6 +3,8 @@ import { PrismaService } from 'src/core/database/prisma.service';
 import { CreateAdminDto } from './dto/create.admin.dto';
 import * as bcrypt from "bcrypt";
 import { Role, Status } from '@prisma/client';
+import { currentBranchId } from 'src/common/tenant/tenant.context';
+import { assertUsernameFree, normalizeUsername } from 'src/common/utills/username';
 
 @Injectable()
 export class UsersService {
@@ -18,7 +20,7 @@ export class UsersService {
                 id: true,
                 first_name: true,
                 last_name: true,
-                email: true,
+                username: true,
                 phone: true,
                 photo: true,
                 role: true,
@@ -32,24 +34,28 @@ export class UsersService {
     }
 
     async createAdmin(payload: CreateAdminDto) {
+        const username = normalizeUsername(payload.username);
+
         const adminExists = await this.prisma.user.findFirst({
-            where: {
-                OR: [
-                    { phone: payload.phone },
-                    { email: payload.email }
-                ]
-            }
+            where: { phone: payload.phone }
         });
 
-        if (adminExists) throw new ConflictException();
+        if (adminExists) throw new ConflictException("Bu telefon raqam band");
+
+        await assertUsernameFree(this.prisma.$raw(), username);
 
         const hashPass = await bcrypt.hash(payload.password, 10);
 
         await this.prisma.user.create({
             data: {
-                ...payload,
+                first_name: payload.first_name,
+                last_name: payload.last_name,
+                phone: payload.phone,
+                address: payload.address,
+                username,
                 role: Role.ADMIN,
-                password: hashPass
+                password: hashPass,
+                branch_id: currentBranchId(),
             }
         });
 
@@ -62,7 +68,6 @@ export class UsersService {
     async getMe(userId: number, role: string) {
         let profile: any = null;
         if (role === Role.SUPERADMIN || role === Role.ADMIN) {
-            // Tokendagi id bo'yicha, tenant filtrisiz (SUPERADMIN'ning branch_id si null)
             const user = await this.prisma.$raw().user.findUnique({
                 where: { id: userId }
             });
@@ -70,7 +75,7 @@ export class UsersService {
                 profile = {
                     id: user.id,
                     full_name: `${user.first_name} ${user.last_name}`,
-                    email: user.email,
+                    username: user.username,
                     phone: user.phone,
                     photo: user.photo,
                     role: user.role
@@ -91,7 +96,7 @@ export class UsersService {
                 profile = {
                     id: teacher.id,
                     full_name: teacher.full_name,
-                    email: teacher.email,
+                    username: teacher.username,
                     phone: teacher.phone,
                     photo: teacher.photo,
                     address: teacher.address,
@@ -119,7 +124,7 @@ export class UsersService {
                 profile = {
                     id: student.id,
                     full_name: student.full_name,
-                    email: student.email,
+                    username: student.username,
                     phone: student.phone,
                     photo: student.photo,
                     birth_date: student.birth_date,
