@@ -7,6 +7,7 @@ import {
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateLessonDto } from "./dto/create.lesson.dto";
 import { Role, Status } from "@prisma/client";
+import { assertWithinLessonTime } from "src/common/utils/lesson-time";
 
 @Injectable()
 export class LessonsService {
@@ -227,25 +228,24 @@ export class LessonsService {
         id: payload.group_id,
         status: Status.active,
       },
-      select:{
-        groupTeachers:{
-            select:{
-                teacher_id:true
-            }
-        }
-      }
+      select: {
+        start_time: true,
+        week_day: true,
+        courses: { select: { duration_hours: true } },
+        groupTeachers: {
+          select: {
+            teacher_id: true,
+          },
+        },
+      },
     });
 
     if (!existGroup) {
       throw new NotFoundException("Group not found with this id");
     }
 
-    // if (currentUser.role == "TEACHER" && existGroup.teacher_id != currentUser.id) {
-    //     throw new ForbiddenException("Bu seni guruhing emas")
-    // }
-
-    // ✅ ПРАВИЛЬНО - проверяем, входит ли текущий учитель в массив groupTeachers
-    const isTeacherOfGroup = existGroup?.groupTeachers.some(
+    // ✅ Teacher shu guruhning o'qituvchisimi (groupTeachers massivida bormi)
+    const isTeacherOfGroup = existGroup.groupTeachers.some(
       (gt) => gt.teacher_id === currentUser.id,
     );
 
@@ -254,6 +254,11 @@ export class LessonsService {
     }
 
     const { attendances, ...lessonPayload } = payload as any;
+
+    // Teacher yuqlamani faqat dars vaqtida qila oladi (admin/superadmin cheklovsiz)
+    if (currentUser.role == Role.TEACHER && attendances?.length) {
+      assertWithinLessonTime(existGroup);
+    }
 
     // Nested create hookdan o'tmaydi: talabalar shu filialniki ekanini oldindan tekshiramiz
     if (attendances?.length) {

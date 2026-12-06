@@ -2,10 +2,12 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  NotFoundException,
 } from "@nestjs/common";
-import { Role, Status, WeekDay } from "@prisma/client";
+import { Role, Status } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateAttendanceDto } from "./dto/create.dto";
+import { assertWithinLessonTime } from "src/common/utils/lesson-time";
 
 @Injectable()
 export class AttendanceService {
@@ -24,37 +26,16 @@ export class AttendanceService {
     payload: CreateAttendanceDto,
     currentUser: { id: number; role: Role },
   ) {
-    const week = {
-      "1": "MONDAY",
-      "2": "TUESDAY",
-      "3": "WEDNESDAY",
-      "4": "THURSDAY",
-      "5": "FRIDAY",
-      "6": "SATURDAY",
-      "7": "SUNDAY",
-    };
-
-    const lessonGroup = await this.prisma.lesson.findFirst({
-      where: {
-        id: payload.lesson_id,
-      },
+    const lesson = await this.prisma.lesson.findFirst({
+      where: { id: payload.lesson_id },
       select: {
         created_at: true,
         groups: {
           select: {
             start_time: true,
-            start_date: true,
-            groupTeachers: {
-              select: {
-                teacher_id: true,
-              },
-            },
             week_day: true,
-            courses: {
-              select: {
-                duration_hours: true,
-              },
-            },
+            groupTeachers: { select: { teacher_id: true } },
+            courses: { select: { duration_hours: true } },
             studentGroups: {
               where: {
                 student_id: payload.student_id,
@@ -66,55 +47,26 @@ export class AttendanceService {
       },
     });
 
-    if (!lessonGroup?.groups.studentGroups.length) {
+    if (!lesson) {
+      throw new NotFoundException("Lesson not found");
+    }
+
+    if (!lesson.groups.studentGroups.length) {
       throw new BadRequestException("Student not found whth this group");
     }
 
-    // if (currentUser.role == Role.TEACHER && lessonGroup?.groups.groupTeachers.teacher_id != currentUser.id) {
-    //     throw new ForbiddenException("Is not your lesson")
-    // }
-
-    // ✅ ПРАВИЛЬНО - проверяем, входит ли текущий учитель в массив groupTeachers
-    const isTeacherOfGroup = lessonGroup?.groups.groupTeachers.some(
-      (gt) => gt.teacher_id === currentUser.id,
-    );
-
-    if (currentUser.role == Role.TEACHER && !isTeacherOfGroup) {
-      throw new ForbiddenException("This lesson is not assigned to you");
-    }
-
-    const week_day = lessonGroup?.groups.week_day;
-    const nowDate = new Date();
-    const day = nowDate.getDay();
-
-    if (!week_day?.includes(week[day])) {
-      throw new BadRequestException("Dars vaqti xali boshlanmadi");
-    }
-
-    const timeToMinutes = (time: string) => {
-      const [h, m] = time.split(":").map(Number);
-      return h * 60 + m;
-    };
-
-    const startMinute = timeToMinutes(lessonGroup!.groups.start_time);
-    const endMinute =
-      startMinute + lessonGroup!.groups.courses.duration_hours * 60;
-    const nowMinute = nowDate.getHours() * 60 + nowDate.getMinutes();
-
-    if (
-      !(lessonGroup.created_at.getTime() < Date.now()) &&
-      startMinute > nowMinute
-    ) {
-      throw new BadRequestException("Dars hali boshlanmadi");
-    }
-
-    if (
-      !(startMinute < nowMinute && endMinute > nowMinute) &&
-      currentUser.role == Role.TEACHER
-    ) {
-      throw new BadRequestException(
-        "Dars vaqtidan tashqarida davomat qilib bo'lmaydi",
+    // Teacher: faqat o'z guruhi va faqat dars vaqtida.
+    // ADMIN / SUPERADMIN: istalgan vaqtda.
+    if (currentUser.role === Role.TEACHER) {
+      const isTeacherOfGroup = lesson.groups.groupTeachers.some(
+        (gt) => gt.teacher_id === currentUser.id,
       );
+
+      if (!isTeacherOfGroup) {
+        throw new ForbiddenException("This lesson is not assigned to you");
+      }
+
+      assertWithinLessonTime(lesson.groups, lesson.created_at);
     }
 
     await this.prisma.attendance.create({
