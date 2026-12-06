@@ -306,7 +306,6 @@ export class StudentsController {
             type: 'object',
             properties: {
                 full_name: { type: 'string', example: "Nodir Nodirov" },
-                email: { type: 'string', example: "oydin6661@gmail.com" },
                 password: { type: 'string', example: "991234567" },
                 phone: { type: 'string', example: "+998991234567" },
                 photo: { type: 'string', format: 'binary' },
@@ -367,7 +366,6 @@ export class StudentsController {
             type: 'object',
             properties: {
                 full_name: { type: 'string', example: "Nodir Nodirov" },
-                email: { type: 'string' },
                 password: { type: 'string' },
                 phone: { type: 'string' },
                 photo: { type: 'string', format: 'binary' },

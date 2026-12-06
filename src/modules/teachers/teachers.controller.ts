@@ -50,7 +50,6 @@ export class TeachersController {
                 type: 'object',
                 properties: {
                     full_name: { type: 'string', example: "Ali" },
-                    email: { type: 'string' , example: "+998990009988"},
                     // password: { type: 'string'},
                     phone: { type: 'string' },
                     photo: { type: 'string', format: 'binary' },
@@ -99,7 +98,6 @@ export class TeachersController {
             type: 'object',
             properties: {
                 full_name: { type: 'string', example: "Ali" },
-                email: { type: 'string' },
                 password: { type: 'string', description: 'O\'zgartirishni istasa kiriting' },
                 phone: { type: 'string' , example: "998990009988"},
                 photo: { type: 'string', format: 'binary' },

@@ -13,6 +13,7 @@ import * as bcrypt from "bcrypt";
 import { Role, Status } from '@prisma/client';
 import { currentBranchId } from 'src/common/tenant/tenant.context';
 import { assertUsernameFree, normalizeUsername } from 'src/common/utills/username';
+import { existsSync, unlinkSync } from 'fs';
 
 @Injectable()
 export class UsersService {
@@ -168,6 +169,39 @@ export class UsersService {
         else await raw.student.update({ where: { id: me.id }, data: { password: hash } });
 
         return { success: true, message: "Parol muvaffaqiyatli o'zgartirildi" };
+    }
+        private removeUploadFile(name?: string | null) {
+        if (!name) return;
+        const path = `./src/uploads/${name.split("/").pop()}`;
+        try {
+            if (existsSync(path)) unlinkSync(path);
+        } catch { /* fayl o'chmasa ham davom etamiz */ }
+    }
+
+    /** Har kim (admin, o'qituvchi, talaba) o'z rasmini almashtiradi */
+    async changeMyPhoto(me: { id: number; role: string }, filename?: string) {
+        if (!filename) throw new BadRequestException("Rasm yuborilmadi");
+
+        const raw = this.prisma.$raw();
+        const isStaff = me.role === Role.SUPERADMIN || me.role === Role.ADMIN;
+
+        let acc: { photo: string | null } | null = null;
+        if (isStaff) acc = await raw.user.findUnique({ where: { id: me.id }, select: { photo: true } });
+        else if (me.role === Role.TEACHER) acc = await raw.teacher.findUnique({ where: { id: me.id }, select: { photo: true } });
+        else if (me.role === Role.STUDENT) acc = await raw.student.findUnique({ where: { id: me.id }, select: { photo: true } });
+
+        if (!acc) {
+            this.removeUploadFile(filename);
+            throw new NotFoundException("Hisob topilmadi");
+        }
+
+        if (isStaff) await raw.user.update({ where: { id: me.id }, data: { photo: filename } });
+        else if (me.role === Role.TEACHER) await raw.teacher.update({ where: { id: me.id }, data: { photo: filename } });
+        else await raw.student.update({ where: { id: me.id }, data: { photo: filename } });
+
+        this.removeUploadFile(acc.photo);
+
+        return { success: true, message: "Rasm yangilandi", data: { photo: filename } };
     }
 
     async getMe(userId: number, role: string) {

@@ -1,4 +1,19 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, UseGuards, Req } from '@nestjs/common';
+import {
+    BadRequestException,
+    Body,
+    Controller,
+    Get,
+    Param,
+    ParseIntPipe,
+    Patch,
+    Post,
+    Req,
+    UploadedFile,
+    UseGuards,
+    UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
 import { UsersService } from './users.service';
 import { CreateAdminDto } from './dto/create.admin.dto';
 import { UpdateAdminDto } from './dto/update.admin.dto';
@@ -9,6 +24,11 @@ import { Role } from '@prisma/client';
 import { RolesGuard } from 'src/common/guards/role.guard';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 
+const IMAGE_EXT: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+};
 
 @ApiBearerAuth()
 @Controller('users')
@@ -56,6 +76,30 @@ export class UsersController {
     @Patch('me/password')
     changeMyPassword(@Body() payload: ChangePasswordDto, @Req() req) {
         return this.userService.changeMyPassword(req.user, payload)
+    }
+
+    @ApiOperation({
+        summary: "O'z rasmini yuklash (hamma rol): jpg, png, webp, 2 MB gacha"
+    })
+    @UseGuards(AuthGuard)
+    @Patch('me/photo')
+    @UseInterceptors(FileInterceptor("photo", {
+        storage: diskStorage({
+            destination: "./src/uploads",
+            filename: (req, file, cb) => {
+                cb(null, `${Date.now()}.${IMAGE_EXT[file.mimetype] ?? "bin"}`);
+            },
+        }),
+        limits: { fileSize: 2 * 1024 * 1024 },
+        fileFilter: (req, file, cb) => {
+            if (!IMAGE_EXT[file.mimetype]) {
+                return cb(new BadRequestException("Faqat jpg, png yoki webp rasm yuklash mumkin"), false);
+            }
+            cb(null, true);
+        },
+    }))
+    changeMyPhoto(@UploadedFile() file: Express.Multer.File, @Req() req) {
+        return this.userService.changeMyPhoto(req.user, file?.filename)
     }
 
     @ApiOperation({
