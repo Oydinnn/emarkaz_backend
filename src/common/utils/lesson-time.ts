@@ -43,7 +43,8 @@ export function assertWithinLessonTime(
 
   const [h, m] = group.start_time.split(":").map(Number);
   const start = h * 60 + m;
-  const end = start + Number(group.courses.duration_hours) * 60;
+  // Diqqat: Course.duration_hours ustunida DAQIQA saqlanadi (masalan 90 = 90 min)
+  const end = start + Number(group.courses.duration_hours);
 
   if (now.minutes < start) {
     throw new ForbiddenException("Dars hali boshlanmadi");
