@@ -331,7 +331,7 @@ export class GroupsService {
         },
         // Kurs — nomi va davomiyligi
         courses: {
-          select: { id: true, name: true, duration_month: true },
+          select: { id: true, name: true, duration_month: true, duration_hours: true },
         },
         // Xona — nomi va sig'imi
         rooms: {
@@ -372,6 +372,7 @@ export class GroupsService {
         students: group.studentGroups?.map((sg) => sg.students) || [],
         course: group.courses, // {id, name, duration_month}
         course_duration_month: group.courses?.duration_month || 0,
+        course_duration_hours: group.courses?.duration_hours || 0,
         room: group.rooms?.name || null, // Xona nomi (string)
         room_capacity: group.rooms?.capacity || null,
         student_count: studentCount,
