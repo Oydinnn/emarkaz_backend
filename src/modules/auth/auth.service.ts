@@ -12,6 +12,7 @@ interface Account {
     kind: 'user' | 'student' | 'teacher';
     id: number;
     password: string;
+    status: string;
     role: Role;
     branch_id: number | null;
 }
@@ -41,8 +42,8 @@ export class AuthService {
         return null;
     }
 
-    private pick(r: { id: number; password: string; branch_id: number | null }) {
-        return { id: r.id, password: r.password, branch_id: r.branch_id };
+    private pick(r: { id: number; password: string; status: any; branch_id: number | null }) {
+        return { id: r.id, password: r.password, status: String(r.status), branch_id: r.branch_id };
     }
 
     async userLogin(payload: LoginDto) {
@@ -53,6 +54,9 @@ export class AuthService {
 
         const isMatch = await bcrypt.compare(payload.password, acc.password);
         if (!isMatch) throw fail();
+
+        // Nofaol hisob kira olmaydi
+        if (acc.status !== 'active') throw fail();
 
         // Filial: SUPERADMIN filialsiz, qolganlari faol filialga tegishli bo'lishi shart
         if (acc.branch_id === null) {

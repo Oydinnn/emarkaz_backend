@@ -1,6 +1,14 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    ForbiddenException,
+    Injectable,
+    NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from 'src/core/database/prisma.service';
 import { CreateAdminDto } from './dto/create.admin.dto';
+import { UpdateAdminDto } from './dto/update.admin.dto';
+import { ChangePasswordDto } from './dto/change.password.dto';
 import * as bcrypt from "bcrypt";
 import { Role, Status } from '@prisma/client';
 import { currentBranchId } from 'src/common/tenant/tenant.context';
@@ -13,7 +21,6 @@ export class UsersService {
     async getAllAdmins() {
         const admins = await this.prisma.user.findMany({
             where: {
-                status: Status.active,
                 role: Role.ADMIN
             },
             select: {
@@ -23,9 +30,12 @@ export class UsersService {
                 username: true,
                 branch_id: true,
                 phone: true,
+                address: true,
                 photo: true,
                 role: true,
-            }
+                status: true,
+            },
+            orderBy: { id: 'asc' },
         });
 
         return {
@@ -64,6 +74,100 @@ export class UsersService {
             success: true,
             message: "create admin successfully"
         };
+    }
+
+    async updateAdmin(
+        id: number,
+        payload: UpdateAdminDto,
+        actor: { id: number; role: string; branch_id: number | null },
+    ) {
+        const raw = this.prisma.$raw();
+        const target = await raw.user.findUnique({ where: { id } });
+
+        // SUPERADMIN va boshqa rollarga tegib bo'lmaydi; boshqa filial admini ko'rinmaydi
+        if (!target || target.role !== Role.ADMIN) {
+            throw new NotFoundException("Admin topilmadi");
+        }
+        if (actor.role !== Role.SUPERADMIN && target.branch_id !== actor.branch_id) {
+            throw new NotFoundException("Admin topilmadi");
+        }
+
+        // O'zini nofaol qila olmaydi
+        if (payload.status && payload.status !== Status.active && target.id === actor.id) {
+            throw new BadRequestException("O'zingizni nofaol qila olmaysiz");
+        }
+
+        const data: any = {};
+
+        if (payload.username) {
+            const username = normalizeUsername(payload.username);
+            if (username !== target.username) {
+                await assertUsernameFree(raw, username, { kind: "user", id });
+                data.username = username;
+            }
+        }
+
+        if (payload.phone && payload.phone !== target.phone) {
+            const dup = await raw.user.findFirst({
+                where: { phone: payload.phone, branch_id: target.branch_id, NOT: { id } },
+                select: { id: true },
+            });
+            if (dup) throw new ConflictException("Bu telefon raqam band");
+            data.phone = payload.phone;
+        }
+
+        if (payload.first_name) data.first_name = payload.first_name;
+        if (payload.last_name) data.last_name = payload.last_name;
+        if (payload.address) data.address = payload.address;
+        if (payload.status) data.status = payload.status;
+        if (payload.password) data.password = await bcrypt.hash(payload.password, 10);
+
+        const updated = await raw.user.update({
+            where: { id },
+            data,
+            select: {
+                id: true,
+                first_name: true,
+                last_name: true,
+                username: true,
+                branch_id: true,
+                phone: true,
+                address: true,
+                status: true,
+            },
+        });
+
+        return {
+            success: true,
+            message: "Admin updated successfully",
+            data: updated,
+        };
+    }
+
+    /** Har kim (admin, o'qituvchi, talaba) o'z parolini eski parol bilan o'zgartiradi */
+    async changeMyPassword(
+        me: { id: number; role: string },
+        payload: ChangePasswordDto,
+    ) {
+        const raw = this.prisma.$raw();
+        const isStaff = me.role === Role.SUPERADMIN || me.role === Role.ADMIN;
+
+        let acc: { password: string } | null = null;
+        if (isStaff) acc = await raw.user.findUnique({ where: { id: me.id } });
+        else if (me.role === Role.TEACHER) acc = await raw.teacher.findUnique({ where: { id: me.id } });
+        else if (me.role === Role.STUDENT) acc = await raw.student.findUnique({ where: { id: me.id } });
+
+        if (!acc) throw new NotFoundException("Hisob topilmadi");
+
+        const ok = await bcrypt.compare(payload.old_password, acc.password);
+        if (!ok) throw new ForbiddenException("Eski parol noto'g'ri");
+
+        const hash = await bcrypt.hash(payload.new_password, 10);
+        if (isStaff) await raw.user.update({ where: { id: me.id }, data: { password: hash } });
+        else if (me.role === Role.TEACHER) await raw.teacher.update({ where: { id: me.id }, data: { password: hash } });
+        else await raw.student.update({ where: { id: me.id }, data: { password: hash } });
+
+        return { success: true, message: "Parol muvaffaqiyatli o'zgartirildi" };
     }
 
     async getMe(userId: number, role: string) {
