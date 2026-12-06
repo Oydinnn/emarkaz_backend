@@ -14,10 +14,10 @@ export class UsersController {
     constructor(private readonly userService: UsersService) { }
 
     @ApiOperation({
-        summary: `${Role.SUPERADMIN}`
+        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`
     })
     @UseGuards(AuthGuard, RolesGuard)
-    @Roles(Role.SUPERADMIN)
+    @Roles(Role.ADMIN, Role.SUPERADMIN)
     @Get('admin/all')
     getAllAdmins() {
         return this.userService.getAllAdmins()
@@ -26,7 +26,7 @@ export class UsersController {
     @ApiOperation({
         summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`
     })
-    @UseGuards(AuthGuard)
+    @UseGuards(AuthGuard, RolesGuard)
     @Roles(Role.ADMIN, Role.SUPERADMIN)
     @Post("admin")
     createAdmin(@Body() payload: CreateAdminDto) {
@@ -53,4 +53,3 @@ export class UsersController {
         return this.userService.getDashboardStats();
     }
 }
-
