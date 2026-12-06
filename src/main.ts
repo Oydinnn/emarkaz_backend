@@ -9,6 +9,7 @@ import { tenantStorage } from "./common/tenant/tenant.context";
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.set("trust proxy", 1);
 
   // ✅ Har bir so'rov uchun alohida tenant konteksti (guard keyin setTenant bilan to'ldiradi)
   app.use((req: Request, res: Response, next: NextFunction) => {
