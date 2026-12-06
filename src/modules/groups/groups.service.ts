@@ -12,6 +12,7 @@ import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
+import { assertWithinLessonTime } from "src/common/utils/lesson-time";
 
 
 @Injectable()
@@ -54,7 +55,7 @@ export class GroupsService {
     let  lessonsFormatted = lessons.map(lesson => {
       return {
         id: lesson.id,
-        topic: lesson.topic,  
+        topic: lesson.topic,
         created_at: lesson.created_at,
         homework_id: lesson.homework[0]?.id ? lesson.homework[0].id : null, // Har bir dars uchun bitta homework bor deb taxmin qilamiz;
         videoCount: lesson._count.lessonVideos || 0, // Har bir dars uchun video soni
@@ -89,7 +90,7 @@ export class GroupsService {
             lessonVideos:true,
           }
         },
-        
+
         homework:{
           select:{
             lesson_id:true,
@@ -104,16 +105,16 @@ export class GroupsService {
                     homeworkStatus:true,
                   }
                 }
-                
+
               }
             }
-            
+
           }
         }
       }
     })
-    
-    
+
+
     lessons = lessons.map(lesson => {
       if (lesson.homework.length === 0) {
         return {
@@ -161,7 +162,7 @@ export class GroupsService {
     })
   )
   return  lessonFormatted;
-  
+
 
   }
 
@@ -695,6 +696,7 @@ export class GroupsService {
     groupId: number,
     payload: CreateLessonDto,
     dateStr: string,
+    currentUser: { id: number; role: Role },
   ) {
     const { startOfDay, endOfDay } = this.getDayRange(dateStr);
 
@@ -703,9 +705,25 @@ export class GroupsService {
         id: groupId,
         status: Status.active,
       },
+      include: {
+        courses: { select: { duration_hours: true } },
+        groupTeachers: { select: { teacher_id: true } },
+      },
     });
     if (!existGroup) {
       throw new NotFoundException("Bunday guruh topilmadi yoki nofaol.");
+    }
+
+    // Teacher: faqat o'z guruhi, faqat shu kun va dars vaqti ichida.
+    // ADMIN / SUPERADMIN: cheklovsiz (o'tgan kunlarni ham tahrirlay oladi).
+    if (currentUser.role === Role.TEACHER) {
+      const isTeacherOfGroup = existGroup.groupTeachers.some(
+        (gt) => gt.teacher_id === currentUser.id,
+      );
+      if (!isTeacherOfGroup) {
+        throw new ForbiddenException("Bu sizning guruhingiz emas");
+      }
+      assertWithinLessonTime(existGroup, new Date(dateStr));
     }
 
     // Check if lesson exists for this date

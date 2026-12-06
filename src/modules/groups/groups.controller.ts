@@ -169,13 +169,14 @@ export class GroupsController {
   })
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
-  @Post(":groupId/lessons")
+    @Post(":groupId/lessons")
   createLesson(
-    @Param("groupId", ParseIntPipe) groupId: number,  
+    @Param("groupId", ParseIntPipe) groupId: number,
     @Body() payload: CreateLessonDto,
-    @Query("date") date: string
-  ){
-    return this.groupService.createLesson(groupId, payload, date)
+    @Query("date") date: string,
+    @Req() req: any,
+  ) {
+    return this.groupService.createLesson(groupId, payload, date, req.user);
   }
 
 
