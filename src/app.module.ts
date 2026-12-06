@@ -24,6 +24,7 @@ import { BranchesModule } from './modules/branches/branches.module';
 import { JwtModule } from '@nestjs/jwt';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { LessonPlanModule } from './modules/lesson-plan/lesson-plan.module';
 
 
 @Module({
@@ -93,6 +94,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
     FilesModule,
     RedisModule,
     BranchesModule,
+    LessonPlanModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

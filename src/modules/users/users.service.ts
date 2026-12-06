@@ -170,7 +170,7 @@ export class UsersService {
 
         return { success: true, message: "Parol muvaffaqiyatli o'zgartirildi" };
     }
-        private removeUploadFile(name?: string | null) {
+    private removeUploadFile(name?: string | null) {
         if (!name) return;
         const path = `./src/uploads/${name.split("/").pop()}`;
         try {

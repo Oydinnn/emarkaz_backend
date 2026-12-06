@@ -213,6 +213,7 @@ model Group {
   homework        Homework[]
   groupTeachers   GroupTeacher[]
   homeworkResults HomeworkResult[]
+  lessonPlans LessonPlan[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -347,4 +348,20 @@ model LessonVideo {
   update_at    DateTime @updatedAt
 
   lesson Lesson @relation(fields: [lesson_id], references: [id])
+}
+
+model LessonPlan {
+  id          Int      @id @default(autoincrement())
+  branch_id   Int
+  group_id    Int
+  date        DateTime @db.Date
+  topic       String
+  description String?
+  created_at  DateTime @default(now())
+  update_at   DateTime @updatedAt
+
+  groups Group @relation(fields: [group_id], references: [id], onDelete: Cascade)
+
+  @@unique([group_id, date])
+  @@index([branch_id])
 }
