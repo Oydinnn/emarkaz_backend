@@ -552,6 +552,10 @@ export class GroupsService {
     const group = await this.prisma.group.findFirst({ where: { id } });
     if (!group) throw new NotFoundException(`Guruh topilmadi (id: ${id})`);
 
+    if (await this.prisma.studentCharge.count({ where: { group_id: id } })) {
+      throw new ConflictException("Guruhda to'lov hisoblari bor, o'chirib bo'lmaydi. Holatini o'zgartiring.");
+    }
+
     await this.prisma.groupTeacher.deleteMany({ where: { group_id: id } });
     await this.prisma.studentGroup.deleteMany({ where: { group_id: id } });
 

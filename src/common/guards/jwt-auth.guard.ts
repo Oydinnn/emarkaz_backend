@@ -8,7 +8,7 @@ import {
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Role } from "@prisma/client";
-import { setTenant } from "../tenant/tenant.context";
+import { setActor, setTenant } from "../tenant/tenant.context";
 import { PrismaService } from "src/core/database/prisma.service";
 
 @Injectable()
@@ -76,6 +76,7 @@ export class AuthGuard implements CanActivate {
       setTenant({ mode: "branch", branchId: user.branch_id });
     }
 
+    setActor(user);
     req["user"] = user;
     return true;
   }

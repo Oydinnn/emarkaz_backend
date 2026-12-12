@@ -35,6 +35,7 @@ export class UsersService {
                 photo: true,
                 role: true,
                 status: true,
+                is_branch_owner: true,
             },
             orderBy: { id: 'asc' },
         });
@@ -93,6 +94,11 @@ export class UsersService {
             throw new NotFoundException("Admin topilmadi");
         }
 
+        // Asosiy admin hisobini (parol, login, status) oddiy admin o'zgartira olmaydi
+        if (target.is_branch_owner && actor.role !== Role.SUPERADMIN && target.id !== actor.id) {
+            throw new ForbiddenException("Filialning asosiy adminini faqat o'zi yoki SUPERADMIN o'zgartiradi");
+        }
+
         // O'zini nofaol qila olmaydi
         if (payload.status && payload.status !== Status.active && target.id === actor.id) {
             throw new BadRequestException("O'zingizni nofaol qila olmaysiz");
@@ -143,6 +149,40 @@ export class UsersService {
             message: "Admin updated successfully",
             data: updated,
         };
+    }
+
+    /** Har filialda bitta asosiy admin. Faqat SUPERADMIN belgilaydi. */
+    async setBranchOwner(id: number, value: boolean, actorId: number) {
+        const raw = this.prisma.$raw();
+        const target = await raw.user.findUnique({ where: { id } });
+        if (!target || target.role !== Role.ADMIN || target.branch_id === null) {
+            throw new NotFoundException("Admin topilmadi");
+        }
+        const branchId = target.branch_id;
+
+        await raw.$transaction(async (tx) => {
+            if (value) {
+                await tx.user.updateMany({
+                    where: { branch_id: branchId, is_branch_owner: true },
+                    data: { is_branch_owner: false },
+                });
+            }
+            await tx.user.update({ where: { id }, data: { is_branch_owner: value } });
+            await tx.auditLog.create({
+                data: {
+                    branch_id: branchId,
+                    actor_id: actorId,
+                    actor_role: Role.SUPERADMIN,
+                    action: "branch_owner.set",
+                    entity: "User",
+                    entity_id: id,
+                    before: { is_branch_owner: target.is_branch_owner },
+                    after: { is_branch_owner: value },
+                },
+            });
+        });
+
+        return { success: true, message: "Asosiy admin belgisi yangilandi" };
     }
 
     /** Har kim (admin, o'qituvchi, talaba) o'z parolini eski parol bilan o'zgartiradi */
@@ -217,7 +257,8 @@ export class UsersService {
                     username: user.username,
                     phone: user.phone,
                     photo: user.photo,
-                    role: user.role
+                    role: user.role,
+                    is_branch_owner: user.is_branch_owner
                 };
             }
         } else if (role === Role.TEACHER) {

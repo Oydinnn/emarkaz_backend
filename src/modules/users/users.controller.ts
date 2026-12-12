@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
+import { BranchOwnerDto } from './dto/branch.owner.dto';
 import { UsersService } from './users.service';
 import { CreateAdminDto } from './dto/create.admin.dto';
 import { UpdateAdminDto } from './dto/update.admin.dto';
@@ -67,6 +68,20 @@ export class UsersController {
         @Req() req,
     ) {
         return this.userService.updateAdmin(id, payload, req.user)
+    }
+
+    @ApiOperation({
+        summary: `${Role.SUPERADMIN}: filialning asosiy adminini belgilash`
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.SUPERADMIN)
+    @Patch("admin/:id/branch-owner")
+    setBranchOwner(
+        @Param("id", ParseIntPipe) id: number,
+        @Body() payload: BranchOwnerDto,
+        @Req() req,
+    ) {
+        return this.userService.setBranchOwner(id, payload.value, req.user.id)
     }
 
     @ApiOperation({

@@ -1,3 +1,4 @@
+import { currentUserId } from "src/common/tenant/tenant.context";
 // src/modules/students/students.service.ts
 import {
   BadRequestException,
@@ -252,6 +253,7 @@ export class StudentsService {
 
     const student = await this.prisma.student.create({
       data: {
+        created_by_user_id: currentUserId(),
         full_name: payload.full_name,
         username,
         photo: filename ?? null,

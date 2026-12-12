@@ -1,3 +1,4 @@
+import { currentUserId } from "src/common/tenant/tenant.context";
 import {
   BadRequestException,
   ConflictException,
@@ -183,6 +184,7 @@ export class TeachersService {
       // Teacher yaratish
       const newTeacher = await this.prisma.teacher.create({
         data: {
+        created_by_user_id: currentUserId(),
           full_name: payload.full_name,
           username,
           photo: filename ?? null,
@@ -342,6 +344,10 @@ export class TeachersService {
     });
 
     if (!teacher) throw new NotFoundException("O'qituvchi topilmadi");
+
+    if (await this.prisma.payroll.count({ where: { teacher_id: id } })) {
+      throw new ConflictException("O'qituvchida oylik tarixi bor, o'chirib bo'lmaydi. Nofaol qiling.");
+    }
 
     // Avval bog'langan groupTeachers larni o'chirish
     if (teacher.groupTeachers.length > 0) {

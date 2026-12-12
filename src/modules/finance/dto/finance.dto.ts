@@ -1,0 +1,99 @@
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
+import { DiscountType, PaymentMethod, RateType } from "@prisma/client";
+import { Type } from "class-transformer";
+import {
+  IsBoolean, IsDateString, IsEnum, IsInt, IsNotEmpty, IsNumber, IsOptional,
+  IsString, Matches, Max, MaxLength, Min,
+} from "class-validator";
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH_MSG = { message: "Oy YYYY-MM formatida bo'lishi kerak" };
+
+export class MonthQueryDto {
+  @ApiProperty({ example: "2026-12" })
+  @Matches(MONTH, MONTH_MSG)
+  month: string;
+}
+
+export class ChargesQueryDto extends MonthQueryDto {
+  @ApiProperty()
+  @Type(() => Number)
+  @IsInt()
+  group_id: number;
+}
+
+export class CreatePaymentDto {
+  @ApiProperty() @IsInt() student_id: number;
+  @ApiProperty() @IsInt() group_id: number;
+
+  @ApiProperty({ example: "2026-12" })
+  @Matches(MONTH, MONTH_MSG)
+  month: string;
+
+  @ApiProperty() @IsInt() @Min(1) @Max(1_000_000_000) amount: number;
+
+  @ApiProperty({ enum: PaymentMethod })
+  @IsEnum(PaymentMethod)
+  method: PaymentMethod;
+
+  @ApiPropertyOptional({ example: "2026-12-12" })
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsDateString()
+  paid_at?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString() @MaxLength(300)
+  note?: string;
+}
+
+export class CancelDto {
+  @ApiProperty()
+  @IsString() @IsNotEmpty() @MaxLength(300)
+  reason: string;
+}
+
+export class CreateDiscountDto {
+  @ApiProperty() @IsInt() student_id: number;
+  @ApiProperty() @IsInt() group_id: number;
+
+  @ApiProperty({ enum: DiscountType })
+  @IsEnum(DiscountType)
+  type: DiscountType;
+
+  @ApiProperty() @IsNumber() @Min(1) @Max(1_000_000_000) value: number;
+
+  @ApiProperty({ example: "Aka-uka" })
+  @IsString() @IsNotEmpty() @MaxLength(200)
+  reason: string;
+
+  @ApiProperty({ description: "true: ustoz oyligidan ham ushlanadi" })
+  @IsBoolean()
+  affects_salary: boolean;
+
+  @ApiProperty({ example: "2026-12" })
+  @Matches(MONTH, MONTH_MSG)
+  from_month: string;
+
+  @ApiPropertyOptional({ example: "2027-02" })
+  @IsOptional()
+  @Matches(MONTH, MONTH_MSG)
+  to_month?: string;
+}
+
+export class SetRateDto {
+  @ApiProperty() @IsInt() group_id: number;
+  @ApiProperty() @IsInt() teacher_id: number;
+
+  @ApiProperty({ enum: RateType })
+  @IsEnum(RateType)
+  type: RateType;
+
+  @ApiProperty({ description: "FIXED: har bir o'quvchi uchun so'm. PERCENT: 0-100" })
+  @IsNumber() @Min(0) @Max(1_000_000_000)
+  value: number;
+}
+
+export class ApprovePayrollDto extends MonthQueryDto {
+  @ApiProperty() @IsInt() teacher_id: number;
+}

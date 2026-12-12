@@ -1,0 +1,537 @@
+import {
+  BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
+} from "@nestjs/common";
+import { Prisma, Role } from "@prisma/client";
+import { PrismaService } from "src/core/database/prisma.service";
+import { currentBranchId } from "src/common/tenant/tenant.context";
+import { tashkentDateKey } from "src/common/utils/lesson-time";
+import { discountAmount, earned } from "./finance.calc";
+import {
+  ApprovePayrollDto, CreateDiscountDto, CreatePaymentDto, SetRateDto,
+} from "./dto/finance.dto";
+
+type Actor = { id: number; role: string };
+type Tx = Prisma.TransactionClient;
+
+const monthOf = (d: Date) => tashkentDateKey(d).slice(0, 7);
+const currentMonth = () => monthOf(new Date());
+const activeDiscountWhere = (month: string) => ({
+  cancelled_at: null,
+  from_month: { lte: month },
+  OR: [{ to_month: null }, { to_month: { gte: month } }],
+});
+
+/**
+ * Tranzaksiyalar xom klient ($raw) bilan ishlaydi, shuning uchun har bir so'rovga
+ * branch_id qo'lda qo'shiladi.
+ */
+@Injectable()
+export class FinanceService {
+  constructor(private prisma: PrismaService) {}
+
+  /** Bir filialdagi pul amallari navbat bilan bajariladi (parallel to'lov yoki tasdiqlash buzmasin) */
+  private transaction<T>(branchId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.prisma.$raw().$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Branch" WHERE id = ${branchId} FOR UPDATE`;
+        return fn(tx);
+      },
+      { timeout: 20000 },
+    );
+  }
+
+  private async audit(
+    tx: Tx, branchId: number, actor: Actor, action: string,
+    entity: string, entityId: number, before?: object | null, after?: object | null,
+  ) {
+    const json = (v?: object | null) => (v ? JSON.parse(JSON.stringify(v)) : undefined);
+    await tx.auditLog.create({
+      data: {
+        branch_id: branchId, actor_id: actor.id, actor_role: actor.role,
+        action, entity, entity_id: entityId, before: json(before), after: json(after),
+      },
+    });
+  }
+
+  private async loadGroup(tx: Tx, branchId: number, groupId: number) {
+    const group = await tx.group.findFirst({
+      where: { id: groupId, branch_id: branchId },
+      include: { courses: { select: { price: true } } },
+    });
+    if (!group) throw new NotFoundException("Guruh topilmadi");
+    return group;
+  }
+
+  /** Shu oy uchun chegirma (bitta o'quvchi+guruhga bir vaqtda bitta chegirma) */
+  private async discountFor(tx: Tx, studentId: number, groupId: number, month: string, price: number) {
+    const d = await tx.discount.findFirst({
+      where: { student_id: studentId, group_id: groupId, ...activeDiscountWhere(month) },
+    });
+    return {
+      discount_amount: d ? discountAmount(price, d.type, Number(d.value)) : 0,
+      discount_affects_salary: d ? d.affects_salary : true,
+    };
+  }
+
+  /** Oy hisobini topadi, yo'q bo'lsa hozirgi narx va chegirma bilan yaratadi */
+  private async ensureCharge(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
+    const key = { student_id_group_id_month: { student_id: studentId, group_id: groupId, month } };
+    const existing = await tx.studentCharge.findUnique({ where: key });
+    if (existing) {
+      // Kalitda branch_id yo'q: begona filial hisobi ochilib qolmasin
+      if (existing.branch_id !== branchId) throw new NotFoundException("Guruh topilmadi");
+      return existing;
+    }
+
+    const group = await this.loadGroup(tx, branchId, groupId);
+    if (month < monthOf(group.start_date)) {
+      throw new BadRequestException("Bu oyda guruh hali boshlanmagan");
+    }
+    const member = await tx.studentGroup.findFirst({
+      where: { student_id: studentId, group_id: groupId, students: { branch_id: branchId } },
+    });
+    if (!member) throw new BadRequestException("O'quvchi bu guruhda emas");
+
+    const price = Number(group.courses.price);
+    return tx.studentCharge.create({
+      data: {
+        branch_id: branchId, student_id: studentId, group_id: groupId, month, price,
+        ...(await this.discountFor(tx, studentId, groupId, month, price)),
+      },
+    });
+  }
+
+  private paidSum(payments: { amount: Prisma.Decimal; cancelled_at: Date | null }[]) {
+    return payments.reduce((s, p) => (p.cancelled_at ? s : s + Number(p.amount)), 0);
+  }
+
+  // ───────── To'lovlar ─────────
+
+  /** Guruhning bir oylik to'lov holati: hali to'lamaganlar ham chiqadi */
+  async getCharges(groupId: number, month: string) {
+    const branchId = currentBranchId();
+    const db = this.prisma.$raw();
+    const group = await this.loadGroup(db, branchId, groupId);
+    const price = Number(group.courses.price);
+
+    const charges = await db.studentCharge.findMany({
+      where: { branch_id: branchId, group_id: groupId, month },
+      include: { payments: { orderBy: { id: "asc" } }, student: { select: { id: true, full_name: true } } },
+    });
+
+    const rows = charges.map((c) => ({
+      student: c.student,
+      price: Number(c.price),
+      discount: Number(c.discount_amount),
+      paid: this.paidSum(c.payments),
+      payments: c.payments,
+    }));
+
+    if (month >= monthOf(group.start_date)) {
+      const members = await db.studentGroup.findMany({
+        where: {
+          group_id: groupId, status: "active",
+          students: { branch_id: branchId, status: "active" },
+          student_id: { notIn: charges.map((c) => c.student_id) },
+        },
+        include: { students: { select: { id: true, full_name: true } } },
+      });
+      for (const m of members) {
+        if (monthOf(m.created_at) > month) continue;
+        const d = await this.discountFor(db, m.student_id, groupId, month, price);
+        rows.push({ student: m.students, price, discount: d.discount_amount, paid: 0, payments: [] });
+      }
+    }
+
+    return {
+      success: true,
+      data: rows
+        .map((r) => ({ ...r, due: r.price - r.discount, debt: Math.max(0, r.price - r.discount - r.paid) }))
+        .sort((a, b) => a.student.full_name.localeCompare(b.student.full_name)),
+    };
+  }
+
+  async createPayment(dto: CreatePaymentDto, actor: Actor) {
+    const branchId = currentBranchId();
+    const paidAt = dto.paid_at ?? tashkentDateKey(new Date());
+    if (paidAt > tashkentDateKey(new Date())) {
+      throw new BadRequestException("To'lov sanasi kelajakda bo'lishi mumkin emas");
+    }
+
+    return this.transaction(branchId, async (tx) => {
+      const charge = await this.ensureCharge(tx, branchId, dto.student_id, dto.group_id, dto.month);
+      const payments = await tx.payment.findMany({ where: { charge_id: charge.id } });
+      const debt = Number(charge.price) - Number(charge.discount_amount) - this.paidSum(payments);
+      if (dto.amount > debt) {
+        throw new BadRequestException(`Summa qarzdan katta. Qolgan qarz: ${Math.max(0, debt)}`);
+      }
+
+      const payment = await tx.payment.create({
+        data: {
+          branch_id: branchId, charge_id: charge.id, amount: dto.amount, method: dto.method,
+          paid_at: new Date(`${paidAt}T00:00:00.000Z`), note: dto.note, created_by: actor.id,
+        },
+      });
+      await this.audit(tx, branchId, actor, "payment.create", "Payment", payment.id, null, payment);
+      return { success: true, message: "To'lov saqlandi", data: payment };
+    });
+  }
+
+  async cancelPayment(id: number, reason: string, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const payment = await tx.payment.findFirst({ where: { id, branch_id: branchId } });
+      if (!payment) throw new NotFoundException("To'lov topilmadi");
+      if (payment.cancelled_at) throw new ConflictException("To'lov allaqachon bekor qilingan");
+
+      const updated = await tx.payment.update({
+        where: { id },
+        data: { cancelled_at: new Date(), cancelled_by: actor.id, cancel_reason: reason },
+      });
+      await this.audit(tx, branchId, actor, "payment.cancel", "Payment", id, payment, updated);
+      return { success: true, message: "To'lov bekor qilindi", data: updated };
+    });
+  }
+
+  // ───────── Chegirmalar ─────────
+
+  async getDiscounts(groupId?: number) {
+    const branchId = currentBranchId();
+    const data = await this.prisma.$raw().discount.findMany({
+      where: { branch_id: branchId, group_id: groupId },
+      include: { student: { select: { id: true, full_name: true } } },
+      orderBy: { id: "desc" },
+    });
+    return { success: true, data };
+  }
+
+  /** Oylik tasdiqlanmagan hisoblarda chegirmani qayta yozadi. Narx o'zgarmaydi. */
+  private async resyncCharges(tx: Tx, studentId: number, groupId: number, fromMonth: string) {
+    const charges = await tx.studentCharge.findMany({
+      where: { student_id: studentId, group_id: groupId, month: { gte: fromMonth }, payrollItems: { none: {} } },
+      include: { payments: true },
+    });
+    for (const c of charges) {
+      const d = await this.discountFor(tx, studentId, groupId, c.month, Number(c.price));
+      if (this.paidSum(c.payments) > Number(c.price) - d.discount_amount) {
+        throw new ConflictException(
+          `${c.month} uchun to'langan summa chegirmadan keyingi narxdan katta. Avval to'lovni bekor qiling.`,
+        );
+      }
+      await tx.studentCharge.update({ where: { id: c.id }, data: d });
+    }
+  }
+
+  async createDiscount(dto: CreateDiscountDto, actor: Actor) {
+    const branchId = currentBranchId();
+    if (dto.type === "PERCENT" && dto.value > 100) throw new BadRequestException("Foiz 100 dan oshmaydi");
+    if (dto.to_month && dto.to_month < dto.from_month) {
+      throw new BadRequestException("Tugash oyi boshlanish oyidan oldin bo'lmaydi");
+    }
+
+    return this.transaction(branchId, async (tx) => {
+      await this.loadGroup(tx, branchId, dto.group_id);
+      const member = await tx.studentGroup.findFirst({
+        where: { student_id: dto.student_id, group_id: dto.group_id, students: { branch_id: branchId } },
+      });
+      if (!member) throw new BadRequestException("O'quvchi bu guruhda emas");
+
+      const overlap = await tx.discount.findFirst({
+        where: {
+          student_id: dto.student_id, group_id: dto.group_id, cancelled_at: null,
+          from_month: dto.to_month ? { lte: dto.to_month } : undefined,
+          OR: [{ to_month: null }, { to_month: { gte: dto.from_month } }],
+        },
+      });
+      if (overlap) throw new ConflictException("Bu davrda o'quvchida chegirma bor. Avval uni bekor qiling.");
+
+      const discount = await tx.discount.create({
+        data: { ...dto, branch_id: branchId, created_by: actor.id },
+      });
+      await this.resyncCharges(tx, dto.student_id, dto.group_id, dto.from_month);
+      await this.audit(tx, branchId, actor, "discount.create", "Discount", discount.id, null, discount);
+      return { success: true, message: "Chegirma berildi", data: discount };
+    });
+  }
+
+  async cancelDiscount(id: number, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const discount = await tx.discount.findFirst({ where: { id, branch_id: branchId } });
+      if (!discount) throw new NotFoundException("Chegirma topilmadi");
+      if (discount.cancelled_at) throw new ConflictException("Chegirma allaqachon bekor qilingan");
+
+      const updated = await tx.discount.update({
+        where: { id }, data: { cancelled_at: new Date(), cancelled_by: actor.id },
+      });
+      await this.resyncCharges(tx, discount.student_id, discount.group_id, discount.from_month);
+      await this.audit(tx, branchId, actor, "discount.cancel", "Discount", id, discount, updated);
+      return { success: true, message: "Chegirma bekor qilindi" };
+    });
+  }
+
+  // ───────── Stavkalar ─────────
+
+  async getRates() {
+    const data = await this.prisma.$raw().teacherRate.findMany({
+      where: { branch_id: currentBranchId() },
+      include: {
+        teacher: { select: { id: true, full_name: true } },
+        group: { select: { id: true, name: true } },
+      },
+      orderBy: { id: "asc" },
+    });
+    return { success: true, data };
+  }
+
+  async setRate(dto: SetRateDto, actor: Actor) {
+    const branchId = currentBranchId();
+    if (dto.type === "PERCENT" && dto.value > 100) throw new BadRequestException("Foiz 100 dan oshmaydi");
+
+    return this.transaction(branchId, async (tx) => {
+      const link = await tx.groupTeacher.findFirst({
+        where: {
+          group_id: dto.group_id, teacher_id: dto.teacher_id,
+          group: { branch_id: branchId }, teacher: { branch_id: branchId },
+        },
+      });
+      if (!link) throw new BadRequestException("O'qituvchi bu guruhga biriktirilmagan");
+
+      const key = { group_id_teacher_id: { group_id: dto.group_id, teacher_id: dto.teacher_id } };
+      const before = await tx.teacherRate.findUnique({ where: key });
+      const rate = await tx.teacherRate.upsert({
+        where: key,
+        create: { ...dto, branch_id: branchId },
+        update: { type: dto.type, value: dto.value },
+      });
+      await this.audit(tx, branchId, actor, "rate.set", "TeacherRate", rate.id, before, rate);
+      return { success: true, message: "Stavka saqlandi", data: rate };
+    });
+  }
+
+  // ───────── Oylik ─────────
+
+  /**
+   * Ustozga shu oy tegadigan qatorlar:
+   *  - shu oyning hisoblari (stavkasi bor va hozir biriktirilgan guruhlar);
+   *  - oldin tasdiqlangan oylardagi farqlar (kech to'lov yoki bekor qilingan to'lov).
+   * amount = hozirgi haq - oldingi tasdiqlarda yozilgani.
+   */
+  private async calculate(tx: Tx, branchId: number, teacherId: number, month: string) {
+    const rates = await tx.teacherRate.findMany({
+      where: {
+        branch_id: branchId, teacher_id: teacherId,
+        group: { groupTeachers: { some: { teacher_id: teacherId } } },
+      },
+    });
+    const rateByGroup = new Map(rates.map((r) => [r.group_id, r]));
+
+    const history = await tx.payroll.findMany({
+      where: { branch_id: branchId, teacher_id: teacherId },
+      include: { items: { orderBy: { id: "asc" } } },
+    });
+    const settledMonths = history.map((p) => p.month).filter((m) => m < month);
+    const already = new Map<number, number>();
+    const frozen = new Map<number, { type: "FIXED" | "PERCENT"; value: number }>();
+    for (const item of history.flatMap((p) => p.items).sort((a, b) => a.id - b.id)) {
+      already.set(item.charge_id, (already.get(item.charge_id) ?? 0) + Number(item.amount));
+      if (!frozen.has(item.charge_id)) {
+        frozen.set(item.charge_id, { type: item.rate_type, value: Number(item.rate_value) });
+      }
+    }
+
+    const charges = await tx.studentCharge.findMany({
+      where: {
+        branch_id: branchId,
+        OR: [
+          { month, group_id: { in: [...rateByGroup.keys()] } },
+          { month: { in: settledMonths }, group_id: { in: [...rateByGroup.keys()] } },
+          { id: { in: [...already.keys()] }, month: { lt: month } },
+        ],
+      },
+      include: {
+        payments: true,
+        student: { select: { full_name: true } },
+        group: { select: { name: true } },
+      },
+      orderBy: [{ month: "asc" }, { group_id: "asc" }, { id: "asc" }],
+    });
+
+    const items = charges.map((c) => {
+      const current = rateByGroup.get(c.group_id);
+      // Eski qator o'sha paytdagi stavkada qoladi
+      const rate = frozen.get(c.id) ?? { type: current!.type, value: Number(current!.value) };
+      const paid = this.paidSum(c.payments);
+      const total = earned(rate.type, rate.value, {
+        price: Number(c.price), discount: Number(c.discount_amount),
+        affectsSalary: c.discount_affects_salary, paid,
+      });
+      return {
+        charge_id: c.id, month: c.month, group_id: c.group_id, group: c.group.name,
+        student: c.student.full_name, paid, rate_type: rate.type, rate_value: rate.value,
+        amount: total - (already.get(c.id) ?? 0),
+      };
+    }).filter((i) => i.month === month || i.amount !== 0 || !already.has(i.charge_id));
+
+    return { items, total: items.reduce((s, i) => s + i.amount, 0) };
+  }
+
+  /** Stavkasi bor guruhlarda shu oyning hali yaratilmagan hisoblarini yaratadi */
+  private async materialize(tx: Tx, branchId: number, teacherId: number, month: string) {
+    const rates = await tx.teacherRate.findMany({
+      where: {
+        branch_id: branchId, teacher_id: teacherId,
+        group: { status: "active", groupTeachers: { some: { teacher_id: teacherId } } },
+      },
+      include: { group: true },
+    });
+    for (const { group } of rates) {
+      if (month < monthOf(group.start_date)) continue;
+      const members = await tx.studentGroup.findMany({
+        where: { group_id: group.id, status: "active", students: { status: "active", branch_id: branchId } },
+      });
+      for (const m of members) {
+        if (monthOf(m.created_at) <= month) {
+          await this.ensureCharge(tx, branchId, m.student_id, group.id, month);
+        }
+      }
+    }
+  }
+
+  private checkMonth(month: string) {
+    if (month > currentMonth()) throw new BadRequestException("Kelajak oy uchun oylik hisoblanmaydi");
+  }
+
+  /** Hamma ustozlar bo'yicha oylik. Tasdiqlanmaganlar uchun bazaga hech narsa yozilmaydi. */
+  async getPayroll(month: string, onlyTeacherId?: number, branchId = currentBranchId()) {
+    this.checkMonth(month);
+    const teachers = await this.prisma.$raw().teacher.findMany({
+      where: {
+        branch_id: branchId, id: onlyTeacherId,
+        OR: [{ rates: { some: {} } }, { payrolls: { some: {} } }],
+      },
+      select: { id: true, full_name: true },
+      orderBy: { full_name: "asc" },
+    });
+
+    const data: any[] = [];
+    for (const teacher of teachers) {
+      const saved = await this.prisma.$raw().payroll.findUnique({
+        where: { teacher_id_month: { teacher_id: teacher.id, month } },
+        include: { items: { include: { charge: { include: {
+          student: { select: { full_name: true } }, group: { select: { name: true } },
+        } } } } },
+      });
+      if (saved) {
+        data.push({
+          teacher, payroll_id: saved.id, status: saved.status, total: Number(saved.total),
+          items: saved.items.map((i) => ({
+            charge_id: i.charge_id, month: i.charge.month, group_id: i.charge.group_id,
+            group: i.charge.group.name, student: i.charge.student.full_name,
+            rate_type: i.rate_type, rate_value: Number(i.rate_value), amount: Number(i.amount),
+          })),
+        });
+        continue;
+      }
+      // Qoralama: hisoblar tranzaksiyada yaratilib, oxirida hammasi ortga qaytariladi
+      const rollback = new Error("preview");
+      let preview: Awaited<ReturnType<FinanceService["calculate"]>> | undefined;
+      await this.transaction(branchId, async (tx) => {
+        await this.materialize(tx, branchId, teacher.id, month);
+        preview = await this.calculate(tx, branchId, teacher.id, month);
+        throw rollback;
+      }).catch((e) => { if (e !== rollback) throw e; });
+      data.push({ teacher, payroll_id: null, status: "DRAFT", ...preview });
+    }
+    return { success: true, data };
+  }
+
+  /** O'qituvchi faqat o'z jamini guruhlar kesimida ko'radi (to'lov tafsilotisiz) */
+  async getMyPayroll(month: string, actor: Actor) {
+    if (actor.role !== Role.TEACHER) throw new ForbiddenException();
+    const res = await this.getPayroll(month, actor.id);
+    const row = res.data[0];
+    const groups = new Map<string, number>();
+    for (const i of row?.items ?? []) groups.set(i.group, (groups.get(i.group) ?? 0) + i.amount);
+    return {
+      success: true,
+      data: {
+        month, status: row?.status ?? "DRAFT", total: row?.total ?? 0,
+        groups: [...groups].map(([group, amount]) => ({ group, amount })),
+      },
+    };
+  }
+
+  async approvePayroll(dto: ApprovePayrollDto, actor: Actor) {
+    const branchId = currentBranchId();
+    this.checkMonth(dto.month);
+
+    return this.transaction(branchId, async (tx) => {
+      const teacher = await tx.teacher.findFirst({ where: { id: dto.teacher_id, branch_id: branchId } });
+      if (!teacher) throw new NotFoundException("O'qituvchi topilmadi");
+      const exists = await tx.payroll.findUnique({
+        where: { teacher_id_month: { teacher_id: teacher.id, month: dto.month } },
+      });
+      if (exists) throw new ConflictException("Bu oy oyligi allaqachon tasdiqlangan");
+
+      await this.materialize(tx, branchId, teacher.id, dto.month);
+      const { items, total } = await this.calculate(tx, branchId, teacher.id, dto.month);
+      if (!items.length) throw new BadRequestException("Hisoblanadigan qator yo'q: stavka va o'quvchilarni tekshiring");
+
+      const payroll = await tx.payroll.create({
+        data: {
+          branch_id: branchId, teacher_id: teacher.id, month: dto.month, total, approved_by: actor.id,
+          items: {
+            create: items.map((i) => ({
+              branch_id: branchId, charge_id: i.charge_id, rate_type: i.rate_type,
+              rate_value: i.rate_value, amount: i.amount,
+            })),
+          },
+        },
+      });
+      await this.audit(tx, branchId, actor, "payroll.approve", "Payroll", payroll.id, null, payroll);
+      return { success: true, message: "Oylik tasdiqlandi", data: payroll };
+    });
+  }
+
+  private async loadPayroll(tx: Tx, branchId: number, id: number) {
+    const payroll = await tx.payroll.findFirst({ where: { id, branch_id: branchId } });
+    if (!payroll) throw new NotFoundException("Oylik topilmadi");
+    if (payroll.status === "PAID") throw new ConflictException("Bu oylik allaqachon to'langan");
+    return payroll;
+  }
+
+  async markPaid(id: number, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const before = await this.loadPayroll(tx, branchId, id);
+      const after = await tx.payroll.update({
+        where: { id }, data: { status: "PAID", paid_by: actor.id, paid_at: new Date() },
+      });
+      await this.audit(tx, branchId, actor, "payroll.paid", "Payroll", id, before, after);
+      return { success: true, message: "Oylik to'langan deb belgilandi" };
+    });
+  }
+
+  /** To'lanmagan tasdiqni bekor qilish (xatoni tuzatib qayta tasdiqlash uchun) */
+  async cancelPayroll(id: number, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const payroll = await this.loadPayroll(tx, branchId, id);
+      const items = await tx.payrollItem.findMany({ where: { payroll_id: id } });
+      await tx.payroll.delete({ where: { id } });
+      await this.audit(tx, branchId, actor, "payroll.cancel", "Payroll", id, { ...payroll, items }, null);
+      return { success: true, message: "Tasdiq bekor qilindi" };
+    });
+  }
+
+  async getAudit(page = 1) {
+    const data = await this.prisma.$raw().auditLog.findMany({
+      where: { branch_id: currentBranchId() },
+      orderBy: { id: "desc" },
+      take: 50,
+      skip: (Math.max(1, page) - 1) * 50,
+    });
+    return { success: true, data };
+  }
+}

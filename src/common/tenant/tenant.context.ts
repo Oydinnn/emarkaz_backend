@@ -13,6 +13,8 @@ export type TenantStore =
 
 export interface TenantContext {
   tenant: TenantStore;
+  /** So'rov yuborgan hisob (AuthGuard to'ldiradi) */
+  actor?: { id: number; role: string };
 }
 
 export const tenantStorage = new AsyncLocalStorage<TenantContext>();
@@ -37,4 +39,15 @@ export function currentBranchId(): number {
   const tenant = getTenant();
   if (tenant.mode === "branch") return tenant.branchId;
   throw new BadRequestException("Avval filialni tanlang (x-branch-id sarlavhasi kerak)");
+}
+
+export function setActor(actor: { id: number; role: string }): void {
+  const store = tenantStorage.getStore();
+  if (store) store.actor = actor;
+}
+
+/** "Kim yaratgan" ustuni uchun: faqat admin hisoblari */
+export function currentUserId(): number | null {
+  const actor = tenantStorage.getStore()?.actor;
+  return actor && (actor.role === "ADMIN" || actor.role === "SUPERADMIN") ? actor.id : null;
 }

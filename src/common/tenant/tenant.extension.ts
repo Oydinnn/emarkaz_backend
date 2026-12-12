@@ -27,6 +27,13 @@ export const TENANT_MODELS: Record<string, Rule> = {
   Attendance: { kind: 'path', path: ['students'] },
   HomeworkAnswerStudent: { kind: 'path', path: ['students'] },
   LessonPlan: { kind: 'direct' },
+  TeacherRate: { kind: 'direct' },
+  Discount: { kind: 'direct' },
+  StudentCharge: { kind: 'direct' },
+  Payment: { kind: 'direct' },
+  Payroll: { kind: 'direct' },
+  PayrollItem: { kind: 'direct' },
+  AuditLog: { kind: 'direct' },
 };
 
 const GLOBAL_MODELS = new Set(['Branch']);
@@ -53,6 +60,12 @@ const REFS: Record<string, Record<string, string>> = {
   Attendance: { student_id: 'Student', lesson_id: 'Lesson', teacher_id: 'Teacher' },
   HomeworkAnswerStudent: { student_id: 'Student', homework_id: 'Homework' },
   LessonPlan: { group_id: 'Group' },
+  TeacherRate: { group_id: 'Group', teacher_id: 'Teacher' },
+  Discount: { group_id: 'Group', student_id: 'Student' },
+  StudentCharge: { group_id: 'Group', student_id: 'Student' },
+  Payment: { charge_id: 'StudentCharge' },
+  Payroll: { teacher_id: 'Teacher' },
+  PayrollItem: { payroll_id: 'Payroll', charge_id: 'StudentCharge' },
 };
 
 export type Exists = (model: string, id: number, branchId: number) => Promise<boolean>;

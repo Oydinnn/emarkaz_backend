@@ -1,0 +1,103 @@
+import {
+  Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Put, Query, Req, UseGuards,
+} from "@nestjs/common";
+import { ApiBearerAuth } from "@nestjs/swagger";
+import { Role } from "@prisma/client";
+import { AuthGuard } from "src/common/guards/jwt-auth.guard";
+import { RolesGuard } from "src/common/guards/role.guard";
+import { BranchOwnerGuard } from "src/common/guards/branch-owner.guard";
+import { Roles } from "src/common/decorators/role";
+import { FinanceService } from "./finance.service";
+import {
+  ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreatePaymentDto,
+  MonthQueryDto, SetRateDto,
+} from "./dto/finance.dto";
+
+/** Standart: ADMIN va SUPERADMIN. "Owner" belgili amallar faqat asosiy admin uchun. */
+@ApiBearerAuth()
+@Controller("finance")
+@UseGuards(AuthGuard, RolesGuard)
+@Roles(Role.ADMIN, Role.SUPERADMIN)
+export class FinanceController {
+  constructor(private readonly service: FinanceService) {}
+
+  @Get("charges")
+  getCharges(@Query() q: ChargesQueryDto) {
+    return this.service.getCharges(q.group_id, q.month);
+  }
+
+  @Post("payments")
+  createPayment(@Body() dto: CreatePaymentDto, @Req() req) {
+    return this.service.createPayment(dto, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Patch("payments/:id/cancel")
+  cancelPayment(@Param("id", ParseIntPipe) id: number, @Body() dto: CancelDto, @Req() req) {
+    return this.service.cancelPayment(id, dto.reason, req.user);
+  }
+
+  @Get("discounts")
+  getDiscounts(@Query("group_id") groupId?: string) {
+    return this.service.getDiscounts(Number(groupId) || undefined);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Post("discounts")
+  createDiscount(@Body() dto: CreateDiscountDto, @Req() req) {
+    return this.service.createDiscount(dto, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Patch("discounts/:id/cancel")
+  cancelDiscount(@Param("id", ParseIntPipe) id: number, @Req() req) {
+    return this.service.cancelDiscount(id, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Get("rates")
+  getRates() {
+    return this.service.getRates();
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Put("rates")
+  setRate(@Body() dto: SetRateDto, @Req() req) {
+    return this.service.setRate(dto, req.user);
+  }
+
+  @Roles(Role.TEACHER)
+  @Get("payroll/me")
+  getMyPayroll(@Query() q: MonthQueryDto, @Req() req) {
+    return this.service.getMyPayroll(q.month, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Get("payroll")
+  getPayroll(@Query() q: MonthQueryDto) {
+    return this.service.getPayroll(q.month);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Post("payroll/approve")
+  approvePayroll(@Body() dto: ApprovePayrollDto, @Req() req) {
+    return this.service.approvePayroll(dto, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Patch("payroll/:id/paid")
+  markPaid(@Param("id", ParseIntPipe) id: number, @Req() req) {
+    return this.service.markPaid(id, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Delete("payroll/:id")
+  cancelPayroll(@Param("id", ParseIntPipe) id: number, @Req() req) {
+    return this.service.cancelPayroll(id, req.user);
+  }
+
+  @Get("audit")
+  getAudit(@Query("page") page?: string) {
+    return this.service.getAudit(Number(page) || 1);
+  }
+}

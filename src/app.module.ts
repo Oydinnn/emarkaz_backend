@@ -26,6 +26,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LessonPlanModule } from './modules/lesson-plan/lesson-plan.module';
 
+import { FinanceModule } from './modules/finance/finance.module';
 
 @Module({
   imports: [
@@ -95,6 +96,7 @@ import { LessonPlanModule } from './modules/lesson-plan/lesson-plan.module';
     RedisModule,
     BranchesModule,
     LessonPlanModule,
+    FinanceModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

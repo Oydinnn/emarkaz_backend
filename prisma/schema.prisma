@@ -105,6 +105,9 @@ model User {
 
   @@unique([branch_id, phone])
   @@index([branch_id])
+
+  /// Filialning asosiy admini: stavka, chegirma va oylikni faqat shu boshqaradi
+  is_branch_owner Boolean @default(false)
 }
 
 model Student {
@@ -134,6 +137,10 @@ model Student {
 
   @@unique([branch_id, phone])
   @@index([branch_id])
+
+  created_by_user_id Int?
+  charges            StudentCharge[]
+  discounts          Discount[]
 }
 
 model Teacher {
@@ -159,6 +166,10 @@ model Teacher {
 
   @@unique([branch_id, phone])
   @@index([branch_id])
+
+  created_by_user_id Int?
+  rates              TeacherRate[]
+  payrolls           Payroll[]
 }
 
 model Course {
@@ -223,6 +234,10 @@ model Group {
 
   @@unique([branch_id, name])
   @@index([branch_id])
+
+  charges   StudentCharge[]
+  discounts Discount[]
+  rates     TeacherRate[]
 }
 
 model GroupTeacher {
@@ -376,4 +391,159 @@ model LessonPlan {
 
   @@unique([group_id, date])
   @@index([branch_id])
+}
+
+// ============ Moliya: to'lov, chegirma, ustoz oyligi ============
+enum RateType {
+  FIXED
+  PERCENT
+}
+
+enum DiscountType {
+  AMOUNT
+  PERCENT
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  TRANSFER
+}
+
+enum PayrollStatus {
+  APPROVED
+  PAID
+}
+
+model TeacherRate {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  group_id   Int
+  teacher_id Int
+  type       RateType
+  value      Decimal  @db.Decimal(14, 2)
+  update_at  DateTime @updatedAt
+
+  group   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)
+  teacher Teacher @relation(fields: [teacher_id], references: [id], onDelete: Cascade)
+
+  @@unique([group_id, teacher_id])
+  @@index([branch_id])
+}
+
+model Discount {
+  id             Int          @id @default(autoincrement())
+  branch_id      Int
+  student_id     Int
+  group_id       Int
+  type           DiscountType
+  value          Decimal      @db.Decimal(14, 2)
+  reason         String
+  affects_salary Boolean
+  from_month     String
+  to_month       String?
+  created_by     Int
+  created_at     DateTime     @default(now())
+  cancelled_by   Int?
+  cancelled_at   DateTime?
+
+  student Student @relation(fields: [student_id], references: [id])
+  group   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)
+
+  @@index([branch_id])
+  @@index([student_id, group_id])
+}
+
+/// Bir o'quvchi, guruh va oy uchun hisob. Narx va chegirma shu yerda saqlanib qoladi.
+model StudentCharge {
+  id                      Int      @id @default(autoincrement())
+  branch_id               Int
+  student_id              Int
+  group_id                Int
+  month                   String
+  price                   Decimal  @db.Decimal(14, 2)
+  discount_amount         Decimal  @default(0) @db.Decimal(14, 2)
+  discount_affects_salary Boolean  @default(true)
+  created_at              DateTime @default(now())
+
+  student      Student       @relation(fields: [student_id], references: [id])
+  group        Group         @relation(fields: [group_id], references: [id])
+  payments     Payment[]
+  payrollItems PayrollItem[]
+
+  @@unique([student_id, group_id, month])
+  @@index([branch_id])
+  @@index([group_id, month])
+}
+
+/// To'lov o'chirilmaydi, faqat bekor qilinadi
+model Payment {
+  id            Int           @id @default(autoincrement())
+  branch_id     Int
+  charge_id     Int
+  amount        Decimal       @db.Decimal(14, 2)
+  method        PaymentMethod
+  paid_at       DateTime      @db.Date
+  note          String?
+  created_by    Int
+  created_at    DateTime      @default(now())
+  cancelled_by  Int?
+  cancelled_at  DateTime?
+  cancel_reason String?
+
+  charge StudentCharge @relation(fields: [charge_id], references: [id])
+
+  @@index([branch_id])
+  @@index([charge_id])
+}
+
+model Payroll {
+  id          Int           @id @default(autoincrement())
+  branch_id   Int
+  teacher_id  Int
+  month       String
+  total       Decimal       @db.Decimal(14, 2)
+  status      PayrollStatus @default(APPROVED)
+  approved_by Int
+  approved_at DateTime      @default(now())
+  paid_by     Int?
+  paid_at     DateTime?
+
+  teacher Teacher       @relation(fields: [teacher_id], references: [id])
+  items   PayrollItem[]
+
+  @@unique([teacher_id, month])
+  @@index([branch_id])
+}
+
+model PayrollItem {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  payroll_id Int
+  charge_id  Int
+  rate_type  RateType
+  rate_value Decimal  @db.Decimal(14, 2)
+  amount     Decimal  @db.Decimal(14, 2)
+
+  payroll Payroll       @relation(fields: [payroll_id], references: [id], onDelete: Cascade)
+  charge  StudentCharge @relation(fields: [charge_id], references: [id])
+
+  @@index([branch_id])
+  @@index([payroll_id])
+  @@index([charge_id])
+}
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  actor_id   Int
+  actor_role String
+  action     String
+  entity     String
+  entity_id  Int
+  before     Json?
+  after      Json?
+  created_at DateTime @default(now())
+
+  @@index([branch_id, created_at])
 }
