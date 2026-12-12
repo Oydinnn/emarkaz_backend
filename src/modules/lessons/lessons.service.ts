@@ -7,7 +7,8 @@ import {
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateLessonDto } from "./dto/create.lesson.dto";
 import { Role, Status } from "@prisma/client";
-import { assertWithinLessonTime, tashkentDateKey } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, lessonDateValue, tashkentDateKey } from "src/common/utils/lesson-time";
+import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 
 @Injectable()
 export class LessonsService {
@@ -268,7 +269,7 @@ export class LessonsService {
     // Bugungi kun (Asia/Tashkent): bir kunga bitta dars
     const dateKey = tashkentDateKey(new Date());
     const startOfDay = new Date(`${dateKey}T00:00:00.000+05:00`);
-    const endOfDay = new Date(`${dateKey}T23:59:59.999+05:00`);
+    const lessonDate = lessonDateValue(dateKey);
 
     const author = {
       teacher_id: isTeacher ? currentUser.id : null,
@@ -277,34 +278,42 @@ export class LessonsService {
     const lessonData = { topic: payload.topic, description: payload.description };
 
     // Guruh va talabalar yuqorida tekshirilgan
-    const isNew = await this.prisma.$raw().$transaction(async (tx) => {
-      const existing = await tx.lesson.findFirst({
-        where: { group_id: groupId, created_at: { gte: startOfDay, lte: endOfDay } },
-        orderBy: { id: "desc" },
-      });
+    // Bir kunga bitta dars: UNIQUE(group_id, lesson_date). Parallel so'rovda P2002 -> qayta urinish.
+    const isNew = await retryOnUniqueViolation(() =>
+      this.prisma.$raw().$transaction(async (tx) => {
+        const existing = await tx.lesson.findUnique({
+          where: { group_id_lesson_date: { group_id: groupId, lesson_date: lessonDate } },
+        });
 
-      const lesson = existing
-        ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
-        : await tx.lesson.create({
-            data: { ...lessonData, ...author, group_id: groupId, created_at: startOfDay },
+        const lesson = existing
+          ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
+          : await tx.lesson.create({
+              data: {
+                ...lessonData,
+                ...author,
+                group_id: groupId,
+                lesson_date: lessonDate,
+                created_at: startOfDay,
+              },
+            });
+
+        if (ids.length) {
+          await tx.attendance.deleteMany({
+            where: { lesson_id: lesson.id, student_id: { in: ids } },
           });
-
-      if (ids.length) {
-        await tx.attendance.deleteMany({
-          where: { lesson_id: lesson.id, student_id: { in: ids } },
-        });
-        await tx.attendance.createMany({
-          data: attendances.map((a) => ({
-            ...author,
-            lesson_id: lesson.id,
-            student_id: a.student_id,
-            isPresent: a.isPresent,
-            created_at: startOfDay,
-          })),
-        });
-      }
-      return !existing;
-    });
+          await tx.attendance.createMany({
+            data: attendances.map((a) => ({
+              ...author,
+              lesson_id: lesson.id,
+              student_id: a.student_id,
+              isPresent: a.isPresent,
+              created_at: startOfDay,
+            })),
+          });
+        }
+        return !existing;
+      }),
+    );
 
     return {
       success: true,
