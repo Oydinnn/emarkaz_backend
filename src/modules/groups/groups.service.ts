@@ -756,11 +756,26 @@ export class GroupsService {
     return { dateKey, startOfDay, endOfDay };
   }
 
-  async getLessonByDate(groupId: number, dateStr?: string) {
+  async getLessonByDate(
+    groupId: number,
+    dateStr?: string,
+    currentUser?: { id: number; role: Role },
+  ) {
     const { startOfDay, endOfDay } = this.getDayRange(dateStr);
 
-    const group = await this.prisma.group.findFirst({ where: { id: groupId } });
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId },
+      select: { id: true, groupTeachers: { select: { teacher_id: true } } },
+    });
     if (!group) throw new NotFoundException("Bunday guruh topilmadi.");
+
+    // Teacher faqat o'z guruhini ko'ra oladi
+    if (
+      currentUser?.role === Role.TEACHER &&
+      !group.groupTeachers.some((gt) => gt.teacher_id === currentUser.id)
+    ) {
+      throw new ForbiddenException("Bu sizning guruhingiz emas");
+    }
 
     const lesson = await this.prisma.lesson.findFirst({
       where: {

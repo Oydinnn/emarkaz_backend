@@ -205,10 +205,11 @@ export class GroupsController {
   @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
   @Get(":groupId/lessons")
   getLessonByDate(
-    @Param("groupId", ParseIntPipe) groupId: number,  
-    @Query("date") date: string
+    @Param("groupId", ParseIntPipe) groupId: number,
+    @Query("date") date: string,
+    @Req() req: any,
   ){
-    return this.groupService.getLessonByDate(groupId, date)   
+    return this.groupService.getLessonByDate(groupId, date, req.user)
   }
 
 
