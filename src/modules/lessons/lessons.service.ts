@@ -7,7 +7,7 @@ import {
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateLessonDto } from "./dto/create.lesson.dto";
 import { Role, Status } from "@prisma/client";
-import { assertWithinLessonTime } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, tashkentDateKey } from "src/common/utils/lesson-time";
 
 @Injectable()
 export class LessonsService {
@@ -222,78 +222,93 @@ export class LessonsService {
     if (payload.group_id == null) {
       throw new BadRequestException("group_id majburiy");
     }
+    const groupId = payload.group_id;
 
     const existGroup = await this.prisma.group.findFirst({
-      where: {
-        id: payload.group_id,
-        status: Status.active,
-      },
+      where: { id: groupId, status: Status.active },
       select: {
         start_time: true,
         week_day: true,
         courses: { select: { duration_hours: true } },
-        groupTeachers: {
-          select: {
-            teacher_id: true,
-          },
-        },
+        groupTeachers: { select: { teacher_id: true } },
       },
     });
-
     if (!existGroup) {
       throw new NotFoundException("Group not found with this id");
     }
 
-    // ✅ Teacher shu guruhning o'qituvchisimi (groupTeachers massivida bormi)
-    const isTeacherOfGroup = existGroup.groupTeachers.some(
-      (gt) => gt.teacher_id === currentUser.id,
-    );
-
-    if (currentUser.role == Role.TEACHER && !isTeacherOfGroup) {
+    const isTeacher = currentUser.role === Role.TEACHER;
+    if (
+      isTeacher &&
+      !existGroup.groupTeachers.some((gt) => gt.teacher_id === currentUser.id)
+    ) {
       throw new ForbiddenException("This lesson is not assigned to you");
     }
 
-    const { attendances, ...lessonPayload } = payload as any;
+    const attendances = payload.attendances ?? [];
 
-    // Teacher yuqlamani faqat dars vaqtida qila oladi (admin/superadmin cheklovsiz)
-    if (currentUser.role == Role.TEACHER && attendances?.length) {
+    // Teacher yo'qlamani faqat dars vaqtida qila oladi (admin/superadmin cheklovsiz)
+    if (isTeacher && attendances.length) {
       assertWithinLessonTime(existGroup);
     }
 
-    // Nested create hookdan o'tmaydi: talabalar shu filialniki ekanini oldindan tekshiramiz
-    if (attendances?.length) {
-      const ids = Array.from(new Set<number>(attendances.map((a: any) => a.student_id)));
-      const found = await this.prisma.student.count({ where: { id: { in: ids } } });
+    const ids = attendances.map((a) => a.student_id);
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException("O'quvchi ro'yxatda takrorlangan");
+    }
+    if (ids.length) {
+      const found = await this.prisma.studentGroup.count({
+        where: { group_id: groupId, student_id: { in: ids }, status: Status.active },
+      });
       if (found !== ids.length) {
-        throw new ForbiddenException("Talaba topilmadi yoki boshqa filialga tegishli");
+        throw new ForbiddenException("Talaba bu guruhda faol emas");
       }
     }
 
-    const attendancesNested = attendances
-      ? {
-          attendances: {
-            create: attendances.map((a: any) => ({
-              student_id: a.student_id,
-              isPresent: a.isPresent,
-              teacher_id: currentUser.role == Role.TEACHER ? currentUser.id : null,
-              user_id: currentUser.role != Role.TEACHER ? currentUser.id : null,
-            })),
-          },
-        }
-      : {};
+    // Bugungi kun (Asia/Tashkent): bir kunga bitta dars
+    const dateKey = tashkentDateKey(new Date());
+    const startOfDay = new Date(`${dateKey}T00:00:00.000+05:00`);
+    const endOfDay = new Date(`${dateKey}T23:59:59.999+05:00`);
 
-    await this.prisma.lesson.create({
-      data: {
-        ...lessonPayload,
-        teacher_id: currentUser.role == Role.TEACHER ? currentUser.id : null,
-        user_id: currentUser.role != Role.TEACHER ? currentUser.id : null,
-        ...attendancesNested,
-      },
+    const author = {
+      teacher_id: isTeacher ? currentUser.id : null,
+      user_id: isTeacher ? null : currentUser.id,
+    };
+    const lessonData = { topic: payload.topic, description: payload.description };
+
+    // Guruh va talabalar yuqorida tekshirilgan
+    const isNew = await this.prisma.$raw().$transaction(async (tx) => {
+      const existing = await tx.lesson.findFirst({
+        where: { group_id: groupId, created_at: { gte: startOfDay, lte: endOfDay } },
+        orderBy: { id: "desc" },
+      });
+
+      const lesson = existing
+        ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
+        : await tx.lesson.create({
+            data: { ...lessonData, ...author, group_id: groupId, created_at: startOfDay },
+          });
+
+      if (ids.length) {
+        await tx.attendance.deleteMany({
+          where: { lesson_id: lesson.id, student_id: { in: ids } },
+        });
+        await tx.attendance.createMany({
+          data: attendances.map((a) => ({
+            ...author,
+            lesson_id: lesson.id,
+            student_id: a.student_id,
+            isPresent: a.isPresent,
+            created_at: startOfDay,
+          })),
+        });
+      }
+      return !existing;
     });
 
     return {
       success: true,
-      message: "Lesson created",
+      message: isNew ? "Lesson created" : "Lesson updated",
     };
   }
 }
