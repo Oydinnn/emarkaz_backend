@@ -117,6 +117,12 @@ model Student {
   birth_date DateTime
   address    String
   photo      String?
+  parent_full_name String?
+  parent_phone     String?
+  parent_relation  String?
+  extra_phone      String?
+  telegram         String?
+  note             String?
   status     StudentStatus @default(active)
   created_at DateTime      @default(now())
   update_at  DateTime      @default(now())

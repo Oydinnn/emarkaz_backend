@@ -352,6 +352,18 @@ export class StudentsController {
     }
 
 
+    @ApiOperation({
+        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`,
+        description: "Talabaning to'liq profili: ota-ona, guruhlar, davomat"
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.SUPERADMIN, Role.ADMIN)
+    @Get(':id/profile')
+    getStudentProfile(@Param('id', ParseIntPipe) id: number) {
+        return this.studentService.getStudentProfile(id);
+    }
+
+
 
 
     @ApiOperation({

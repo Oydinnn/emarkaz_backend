@@ -2,9 +2,10 @@ import { ApiProperty } from "@nestjs/swagger"
 import { Transform } from "class-transformer"
 import { IsDateString, IsEmail, IsMobilePhone, IsOptional, IsString } from "class-validator"
 import { UsernameField } from "src/common/utills/username"
+import { StudentContactDto } from "./contact.dto"
 
 
-export class CreateStudentDto {
+export class CreateStudentDto extends StudentContactDto {
     @ApiProperty()
     @IsString()
     full_name: string

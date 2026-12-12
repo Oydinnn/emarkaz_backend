@@ -3,9 +3,10 @@ import { StudentStatus } from "@prisma/client"
 import { Transform } from "class-transformer"
 import { IsDateString, IsEmail, IsEnum, IsMobilePhone, IsOptional, IsString } from "class-validator"
 import { UsernameField } from "src/common/utills/username"
+import { StudentContactDto } from "./contact.dto"
 
 
-export class UpdateStudentDto {
+export class UpdateStudentDto extends StudentContactDto {
     @ApiPropertyOptional()
     @IsOptional()
     @IsString()
