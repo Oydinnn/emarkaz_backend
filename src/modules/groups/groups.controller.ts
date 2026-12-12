@@ -134,8 +134,9 @@ export class GroupsController {
   toggleStatus(
     @Param("id", ParseIntPipe) id: number,
     @Body("status") status: GroupStatus,
+    @Body("force") force?: boolean,
   ) {
-    return this.groupService.toggleStatus(id, status);
+    return this.groupService.toggleStatus(id, status, force === true);
   }
 
   // ── DELETE ──────────────────────────────────────────────
@@ -161,6 +162,22 @@ export class GroupsController {
     @Req() req: Request
   ){
     return this.groupService.getSchedules(groupId, req['user'].id, req['user'].role)
+  }
+
+
+  @ApiOperation({
+    summary: `journal ${Role.SUPERADMIN}, ${Role.ADMIN}, ${Role.TEACHER}`,
+  })
+  @ApiQuery({ name: "month", required: false, type: String, description: "YYYY-MM" })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @Get(":groupId/journal")
+  getJournal(
+    @Param("groupId", ParseIntPipe) groupId: number,
+    @Query("month") month: string,
+    @Req() req: any,
+  ) {
+    return this.groupService.getJournal(groupId, month, req.user.id, req.user.role);
   }
 
 

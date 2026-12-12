@@ -2,7 +2,7 @@ import { ApiPropertyOptional } from "@nestjs/swagger";
 import { WeekDay } from "@prisma/client";
 import { Type } from "class-transformer";
 import { GroupStatus } from "@prisma/client";
-import { IsArray, IsDateString, IsEnum, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEnum, IsNumber, IsOptional, IsString } from "class-validator";
 
 export class UpdateGroupDto {
     @ApiPropertyOptional()
@@ -63,4 +63,9 @@ export class UpdateGroupDto {
     @IsOptional()
     @IsEnum(GroupStatus)
     status?: GroupStatus 
+
+    @ApiPropertyOptional()
+    @IsOptional()
+    @IsBoolean()
+    force?: boolean
 }
