@@ -17,7 +17,7 @@ export class AttendanceService {
     const attendances = await this.prisma.attendance.findMany();
 
     return {
-      seccess: true,
+      success: true,
       data: attendances,
     };
   }
@@ -52,7 +52,7 @@ export class AttendanceService {
     }
 
     if (!lesson.groups.studentGroups.length) {
-      throw new BadRequestException("Student not found whth this group");
+      throw new BadRequestException("Student not found with this group");
     }
 
     // Teacher: faqat o'z guruhi va faqat dars vaqtida.
@@ -69,13 +69,20 @@ export class AttendanceService {
       assertWithinLessonTime(lesson.groups, lesson.created_at);
     }
 
-    await this.prisma.attendance.create({
-      data: {
-        ...payload,
-        teacher_id: currentUser.role == "TEACHER" ? currentUser.id : null,
-        user_id: currentUser.role != "TEACHER" ? currentUser.id : null,
-      },
+    const author = {
+      teacher_id: currentUser.role === Role.TEACHER ? currentUser.id : null,
+      user_id: currentUser.role !== Role.TEACHER ? currentUser.id : null,
+    };
+
+    // Yozuv bor bo'lsa yangilanadi, bo'lmasa yaratiladi
+    const { count } = await this.prisma.attendance.updateMany({
+      where: { lesson_id: payload.lesson_id, student_id: payload.student_id },
+      data: { isPresent: payload.isPresent, ...author },
     });
+
+    if (!count) {
+      await this.prisma.attendance.create({ data: { ...payload, ...author } });
+    }
 
     return {
       success: true,

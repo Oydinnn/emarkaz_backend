@@ -24,6 +24,21 @@ export function tashkentNow(date = new Date()) {
   };
 }
 
+const dateKeyFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: TZ,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Sanani Asia/Tashkent bo'yicha "YYYY-MM-DD" ko'rinishiga o'tkazadi */
+export function tashkentDateKey(date: Date) {
+  const p = Object.fromEntries(
+    dateKeyFormatter.formatToParts(date).map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
 /** Faqat TEACHER uchun chaqiriladi. Admin/SuperAdmin uchun tekshiruv yo'q. */
 export function assertWithinLessonTime(
   group: {
@@ -37,7 +52,7 @@ export function assertWithinLessonTime(
 
   if (!group.week_day?.includes(now.weekDay)) {
     throw new ForbiddenException(
-      "Bugun bu guruhning dars kuni emas. Faqat admin yuqlama qila oladi",
+      "Bugun bu guruhning dars kuni emas. Faqat admin yo'qlama qila oladi",
     );
   }
 
@@ -51,14 +66,14 @@ export function assertWithinLessonTime(
   }
   if (now.minutes > end) {
     throw new ForbiddenException(
-      "Dars vaqti tugagan. Faqat admin yuqlama qila oladi",
+      "Dars vaqti tugagan. Faqat admin yo'qlama qila oladi",
     );
   }
 
-  // Eski dars yuqlamasini keyingi dars kunida o'zgartirib bo'lmasin
+  // Eski dars yo'qlamasini keyingi dars kunida o'zgartirib bo'lmasin
   if (lessonCreatedAt && tashkentNow(lessonCreatedAt).dateKey !== now.dateKey) {
     throw new ForbiddenException(
-      "Bu dars boshqa kunga tegishli. Faqat admin yuqlama qila oladi",
+      "Bu dars boshqa kunga tegishli. Faqat admin yo'qlama qila oladi",
     );
   }
 }

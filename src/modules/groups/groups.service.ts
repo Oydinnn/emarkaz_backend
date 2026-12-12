@@ -12,8 +12,10 @@ import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
-import { assertWithinLessonTime } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, tashkentDateKey } from "src/common/utils/lesson-time";
 
+
+import { assertGroupRules } from "./group-checks";
 
 @Injectable()
 export class GroupsService {
@@ -22,148 +24,120 @@ export class GroupsService {
 
   async getLessonsByGroupId(groupId: number, userId: number) {
     const existsStudent = await this.prisma.studentGroup.findFirst({
-      where:{
-        group_id:groupId,
-        student_id:userId,
-        status:Status.active,
+      where: {
+        group_id: groupId,
+        student_id: userId,
+        status: Status.active,
       },
-    })
+    });
     if (!existsStudent) {
       throw new NotFoundException("Group not found with this id");
     }
     const lessons = await this.prisma.lesson.findMany({
-      where:{
-        group_id:groupId,
-        status:Status.active,
+      where: {
+        group_id: groupId,
+        status: Status.active,
       },
-      select:{
-        id:true,
-        topic:true,
-        created_at:true,
-        _count:{
-          select:{
-            lessonVideos:true,
-          }
+      select: {
+        id: true,
+        topic: true,
+        created_at: true,
+        _count: {
+          select: {
+            lessonVideos: true,
+          },
         },
-        homework:{
-          select:{
-            id:true,
-          }
-        }
-      }
-    })
-    let  lessonsFormatted = lessons.map(lesson => {
-      return {
-        id: lesson.id,
-        topic: lesson.topic,
-        created_at: lesson.created_at,
-        homework_id: lesson.homework[0]?.id ? lesson.homework[0].id : null, // Har bir dars uchun bitta homework bor deb taxmin qilamiz;
-        videoCount: lesson._count.lessonVideos || 0, // Har bir dars uchun video soni
-  }})
-  return lessonsFormatted;
-  }
+        homework: {
+          select: {
+            id: true,
+          },
+        },
+      },
+    });
 
+    return lessons.map((lesson) => ({
+      id: lesson.id,
+      topic: lesson.topic,
+      created_at: lesson.created_at,
+      homework_id: lesson.homework[0]?.id ? lesson.homework[0].id : null, // Har bir dars uchun bitta homework bor deb taxmin qilamiz
+      videoCount: lesson._count.lessonVideos || 0, // Har bir dars uchun video soni
+    }));
+  }
 
 
   async getLessons(groupId: number, userId: number) {
     const existGroup = await this.prisma.studentGroup.findFirst({
-      where:{
-        group_id:groupId,
-        student_id:userId,
+      where: {
+        group_id: groupId,
+        student_id: userId,
       },
-    })
+    });
     if (!existGroup) {
       throw new NotFoundException("Group not found with this id");
     }
-      let lessons: any = await this.prisma.lesson.findMany({
-      where:{
-        group_id:groupId,
-        status:Status.active,
+    let lessons: any = await this.prisma.lesson.findMany({
+      where: {
+        group_id: groupId,
+        status: Status.active,
       },
-      select:{
-        id:true,
-        topic:true,
-        created_at:true,
-
-        _count:{
-          select:{
-            lessonVideos:true,
-          }
+      select: {
+        id: true,
+        topic: true,
+        created_at: true,
+        _count: {
+          select: {
+            lessonVideos: true,
+          },
         },
-
-        homework:{
-          select:{
-            lesson_id:true,
-            homeworkAnswerStudents:{
-              where:{
-                student_id:userId,
+        homework: {
+          select: {
+            lesson_id: true,
+            homeworkAnswerStudents: {
+              where: {
+                student_id: userId,
               },
-              select:{
+              select: {
                 homeworkStatus: true,
-                homeworkResults:{
-                  select:{
-                    homeworkStatus:true,
-                  }
-                }
+                homeworkResults: {
+                  select: {
+                    homeworkStatus: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
 
-              }
-            }
-
-          }
-        }
-      }
-    })
-
-
-    lessons = lessons.map(lesson => {
+    lessons = lessons.map((lesson) => {
       if (lesson.homework.length === 0) {
-        return {
-          ...lesson,
-          status: 'berilmagan',
-        };
+        return { ...lesson, status: "berilmagan" };
       }
       const answer = lesson.homework[0]?.homeworkAnswerStudents?.[0];
       if (!answer) {
-        return {
-          ...lesson,
-          status: 'bajarilmagan',
-        };
+        return { ...lesson, status: "bajarilmagan" };
       }
       if (answer.homeworkStatus === HomeworkStatus.PENDING) {
-        return {
-          ...lesson,
-          status: 'kutilmoqda',
-        };
+        return { ...lesson, status: "kutilmoqda" };
       }
       const result = answer.homeworkResults?.[0];
       if (result?.homeworkStatus === HomeworkStatus.ACCEPTED) {
-        return {
-          ...lesson,
-          status: 'bajarilgan',
-        };
+        return { ...lesson, status: "bajarilgan" };
       }
       if (result?.homeworkStatus === HomeworkStatus.REJECTED) {
-        return {
-          ...lesson,
-          status: 'qaytarilgan',
-        };
+        return { ...lesson, status: "qaytarilgan" };
       }
-      return {
-        ...lesson,
-        status: 'bajarilmagan',
-      };
-    })
-    const lessonFormatted = lessons.map(lesson => ({
-        id: lesson?.id,
-        topic: lesson?.topic,
-        created_at: lesson?.created_at,
-        status: lesson?.status,
-        videoCount:lesson?._count?.lessonVideos
-    })
-  )
-  return  lessonFormatted;
+      return { ...lesson, status: "bajarilmagan" };
+    });
 
-
+    return lessons.map((lesson) => ({
+      id: lesson?.id,
+      topic: lesson?.topic,
+      created_at: lesson?.created_at,
+      status: lesson?.status,
+      videoCount: lesson?._count?.lessonVideos,
+    }));
   }
 
   async getGroupOne(groupId: number) {
@@ -254,6 +228,7 @@ export class GroupsService {
           },
         },
         studentGroups: {
+          where: { status: Status.active },
           select: {
             students: {
               select: {
@@ -276,6 +251,8 @@ export class GroupsService {
       weekDay: el.week_day,
       status: el.status,
       description: el.description,
+      course_id: el.courses?.id,
+      room_id: el.rooms?.id,
       course: el.courses?.name || "Noma'lum",
       course_duration_month: el.courses?.duration_month || 0,
       course_duration_hours: el.courses?.duration_hours || 0,
@@ -382,35 +359,6 @@ export class GroupsService {
   }
 
   async createGroup(payload: CreateGroupDto) {
-    // Vaqtni minutlarga o'tkazish yordamchi funksiyasi
-    const timeToMinutes = (time: string) => {
-      const [h, m] = time.split(":").map(Number);
-      return h * 60 + m;
-    };
-
-    // 1. XONANI TEKSHIRISH
-    const existRoom = await this.prisma.room.findFirst({
-      where: {
-        id: payload.room_id,
-        status: Status.active,
-      },
-    });
-    if (!existRoom) {
-      throw new NotFoundException("Bunday xona topilmadi yoki nofaol.");
-    }
-
-    // 2. KURSни TEKSHIRISH
-    const existCourse = await this.prisma.course.findFirst({
-      where: {
-        id: payload.course_id,
-        status: Status.active,
-      },
-    });
-    if (!existCourse) {
-      throw new NotFoundException("Bunday kurs topilmadi yoki nofaol.");
-    }
-
-    // 3. GURUH NOMI TAKRORLANMASLIGINI TEKSHIRISH
     const existGroup = await this.prisma.group.findFirst({
       where: { name: payload.name },
     });
@@ -418,75 +366,32 @@ export class GroupsService {
       throw new ConflictException("Bunday nomli guruh allaqachon mavjud.");
     }
 
-    // 4. VAQT TO'QNASHUVINI TEKSHIRISH (Conflict logic)
-    const startNew = timeToMinutes(payload.start_time);
-    // Diqqat: duration_hours bitta dars soati bo'lishi kerak (masalan: 1.5 yoki 2)
-    const endNew = startNew + existCourse.duration_hours * 60;
+    const teacherIds = Array.from(new Set<number>(payload.teachers ?? []));
+    const studentIds = Array.from(new Set<number>(payload.students ?? []));
+    await this.assertMembers(teacherIds, studentIds);
 
-    const roomGroups = await this.prisma.group.findMany({
-      where: {
+    await assertGroupRules(
+      this.prisma,
+      {
         room_id: payload.room_id,
-        status: Status.active,
-        week_day: {
-          hasSome: payload.week_day as string[], // Tanlangan kunlarda dars borligini tekshirish
-        },
+        course_id: payload.course_id,
+        start_date: new Date(payload.start_date),
+        start_time: payload.start_time,
+        week_day: payload.week_day as string[],
+        max_student: payload.max_student,
+        teacherIds,
+        studentIds,
       },
-      include: {
-        courses: true, // Davomiyligini bilish uchun kursni ham olamiz
+      {
+        schedule: true,
+        room: true,
+        limit: true,
+        addedTeacherIds: teacherIds,
+        addedStudentIds: studentIds,
       },
-    });
+      payload.force,
+    );
 
-    const conflictGroup = roomGroups.find((el) => {
-      const start = timeToMinutes(el.start_time);
-      const end = start + el.courses.duration_hours * 60;
-
-      // To'qnashuv algoritmi
-      return start < endNew && end > startNew;
-    });
-
-    if (conflictGroup) {
-      throw new ConflictException(
-        `Xona band! "${conflictGroup.name}" guruhi bilan vaqt to'qnashmoqda (${conflictGroup.start_time} da dars boshlanadi).`,
-      );
-    }
-
-    // 5. O'QITUVCHILARNI TEKSHIRISH
-    if (payload.teachers?.length) {
-      const foundTeachers = await this.prisma.teacher.findMany({
-        where: { id: { in: payload.teachers } },
-      });
-      if (foundTeachers.length !== payload.teachers.length) {
-        throw new NotFoundException("Ba'zi o'qituvchilar topilmadi.");
-      }
-    }
-
-    // 6. STUDENTLARNI TEKSHIRISH
-    if (payload.students?.length) {
-      const foundStudents = await this.prisma.student.findMany({
-        where: { id: { in: payload.students } },
-      });
-      if (foundStudents.length !== payload.students.length) {
-        throw new NotFoundException("Ba'zi talabalar topilmadi.");
-      }
-    }
-
-    // Nested create hookdan o'tmaydi: o'qituvchi va talabalar shu filialniki ekanini tekshiramiz
-    if (payload.teachers?.length) {
-      const ids = Array.from(new Set<number>(payload.teachers));
-      const found = await this.prisma.teacher.count({ where: { id: { in: ids } } });
-      if (found !== ids.length) {
-        throw new ForbiddenException("O'qituvchi topilmadi yoki boshqa filialga tegishli");
-      }
-    }
-    if (payload.students?.length) {
-      const ids = Array.from(new Set<number>(payload.students));
-      const found = await this.prisma.student.count({ where: { id: { in: ids } } });
-      if (found !== ids.length) {
-        throw new ForbiddenException("Talaba topilmadi yoki boshqa filialga tegishli");
-      }
-    }
-
-    // 7. GURUHNI YARATISH (Transaction-like creation)
     const newGroup = await this.prisma.group.create({
       data: {
         name: payload.name,
@@ -498,20 +403,11 @@ export class GroupsService {
         week_day: payload.week_day as string[],
         start_date: new Date(payload.start_date),
         branch_id: currentBranchId(),
-        // Munosabatlarni ulash
-        groupTeachers: payload.teachers?.length
-          ? {
-              create: payload.teachers.map((id) => ({
-                teacher_id: id,
-              })),
-            }
+        groupTeachers: teacherIds.length
+          ? { create: teacherIds.map((teacher_id) => ({ teacher_id })) }
           : undefined,
-        studentGroups: payload.students?.length
-          ? {
-              create: payload.students.map((id) => ({
-                student_id: id,
-              })),
-            }
+        studentGroups: studentIds.length
+          ? { create: studentIds.map((student_id) => ({ student_id })) }
           : undefined,
       },
     });
@@ -523,69 +419,131 @@ export class GroupsService {
     };
   }
 
-  async updateGroup(id: number, payload: UpdateGroupDto) {
-    const group = await this.prisma.group.findFirst({ where: { id } });
-    if (!group) throw new NotFoundException(`Guruh topilmadi (id: ${id})`);
-
-    const { teachers, students, ...rest } = payload;
-
-    // O'chirishdan oldin: ID lar shu filialniki ekanini tekshiramiz
-    if (Array.isArray(teachers) && teachers.length) {
-      const ids = Array.from(new Set<number>(teachers));
-      const found = await this.prisma.teacher.count({ where: { id: { in: ids } } });
-      if (found !== ids.length) {
+  // O'qituvchi va talabalar mavjudligi hamda shu filialga tegishliligi
+  private async assertMembers(teacherIds: number[], studentIds: number[]) {
+    if (teacherIds.length) {
+      const found = await this.prisma.teacher.count({ where: { id: { in: teacherIds } } });
+      if (found !== teacherIds.length) {
         throw new ForbiddenException("O'qituvchi topilmadi yoki boshqa filialga tegishli");
       }
     }
-    if (Array.isArray(students) && students.length) {
-      const ids = Array.from(new Set<number>(students));
-      const found = await this.prisma.student.count({ where: { id: { in: ids } } });
-      if (found !== ids.length) {
+    if (studentIds.length) {
+      const found = await this.prisma.student.count({ where: { id: { in: studentIds } } });
+      if (found !== studentIds.length) {
         throw new ForbiddenException("Talaba topilmadi yoki boshqa filialga tegishli");
       }
     }
+  }
 
-    if (rest.start_date) {
-      rest.start_date = new Date(rest.start_date).toISOString() as any;
-    }
-
-    // 1. Asosiy maydonlarni yangilaymiz
-    await this.prisma.group.update({
+  // Tahrirlash va qayta faollashtirish uchun umumiy tekshiruv
+  private async checkGroupChange(id: number, payload: UpdateGroupDto) {
+    const group = await this.prisma.group.findFirst({
       where: { id },
-      data: { ...rest },
+      include: {
+        groupTeachers: { select: { teacher_id: true } },
+        studentGroups: { where: { status: Status.active }, select: { student_id: true } },
+      },
     });
+    if (!group) throw new NotFoundException(`Guruh topilmadi (id: ${id})`);
 
-    // 2. Teachers kelgan bo'lsa — junction tableni yangilaymiz
-    if (Array.isArray(teachers)) {
-      await this.prisma.groupTeacher.deleteMany({ where: { group_id: id } });
-      if (teachers.length > 0) {
-        await this.prisma.groupTeacher.createMany({
+    const oldTeachers = group.groupTeachers.map((t) => t.teacher_id);
+    const oldStudents = group.studentGroups.map((s) => s.student_id);
+    const teacherIds = payload.teachers ? Array.from(new Set(payload.teachers)) : oldTeachers;
+    const studentIds = payload.students ? Array.from(new Set(payload.students)) : oldStudents;
+    await this.assertMembers(payload.teachers ? teacherIds : [], payload.students ? studentIds : []);
+
+    // Nofaol (arxiv) guruh jadvali hech kimga xalaqit bermaydi
+    const nextStatus = payload.status ?? group.status;
+    if (nextStatus !== GroupStatus.active) return;
+    const activating = group.status !== GroupStatus.active;
+
+    const next = {
+      id,
+      room_id: payload.room_id ?? group.room_id,
+      course_id: payload.course_id ?? group.course_id,
+      start_date: payload.start_date ? new Date(payload.start_date) : group.start_date,
+      start_time: payload.start_time ?? group.start_time,
+      week_day: (payload.week_day as string[] | undefined) ?? group.week_day,
+      max_student: payload.max_student ?? group.max_student,
+      teacherIds,
+      studentIds,
+    };
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    const roomChanged = activating || next.room_id !== group.room_id;
+    const schedule =
+      roomChanged ||
+      next.course_id !== group.course_id ||
+      next.start_time !== group.start_time ||
+      day(next.start_date) !== day(group.start_date) ||
+      [...next.week_day].sort().join() !== [...group.week_day].sort().join();
+
+    await assertGroupRules(
+      this.prisma,
+      next,
+      {
+        schedule,
+        room: roomChanged,
+        limit: activating || next.max_student !== group.max_student,
+        addedTeacherIds: teacherIds.filter((t) => !oldTeachers.includes(t)),
+        addedStudentIds: studentIds.filter((s) => !oldStudents.includes(s)),
+      },
+      payload.force,
+    );
+  }
+
+  async updateGroup(id: number, payload: UpdateGroupDto) {
+    await this.checkGroupChange(id, payload);
+
+    const { teachers, students, force, ...rest } = payload;
+    if (rest.name) {
+      const sameName = await this.prisma.group.findFirst({
+        where: { name: rest.name, id: { not: id } },
+      });
+      if (sameName) throw new ConflictException("Bunday nomli guruh allaqachon mavjud.");
+    }
+    if (rest.start_date) {
+      rest.start_date = new Date(rest.start_date).toISOString();
+    }
+
+    // Guruh, o'qituvchi va talabalar yuqorida tekshirilgan
+    await this.prisma.$raw().$transaction(async (tx) => {
+      await tx.group.update({ where: { id }, data: { ...rest } });
+
+      if (Array.isArray(teachers)) {
+        await tx.groupTeacher.deleteMany({
+          where: { group_id: id, teacher_id: { notIn: teachers } },
+        });
+        await tx.groupTeacher.createMany({
           data: teachers.map((teacher_id) => ({ group_id: id, teacher_id })),
+          skipDuplicates: true,
         });
       }
-    }
 
-    // 3. Students kelgan bo'lsa — junction tableni yangilaymiz
-    if (Array.isArray(students)) {
-      await this.prisma.studentGroup.deleteMany({ where: { group_id: id } });
-      if (students.length > 0) {
-        await this.prisma.studentGroup.createMany({
+      // Qolgan o'quvchilarning yozuvi (qo'shilgan sanasi) saqlanadi
+      if (Array.isArray(students)) {
+        await tx.studentGroup.deleteMany({
+          where: { group_id: id, status: Status.active, student_id: { notIn: students } },
+        });
+        await tx.studentGroup.updateMany({
+          where: { group_id: id, student_id: { in: students } },
+          data: { status: Status.active },
+        });
+        await tx.studentGroup.createMany({
           data: students.map((student_id) => ({ group_id: id, student_id })),
+          skipDuplicates: true,
         });
       }
-    }
+    });
 
     return { success: true, message: "Guruh yangilandi" };
   }
 
-  // groups.service.ts
-  async toggleStatus(id: number, status: GroupStatus) {
-    const group = await this.prisma.group.findFirst({ where: { id } });
-    if (!group) throw new NotFoundException(`Guruh topilmadi`);
+  async toggleStatus(id: number, status: GroupStatus, force?: boolean) {
+    await this.checkGroupChange(id, { status, force });
 
     return this.prisma.group.update({
       where: { id },
-      data: { status }, // faqat status yangilanadi
+      data: { status },
     });
   }
 
@@ -593,7 +551,6 @@ export class GroupsService {
     const group = await this.prisma.group.findFirst({ where: { id } });
     if (!group) throw new NotFoundException(`Guruh topilmadi (id: ${id})`);
 
-    // 1. Junction tablelarni tozalaymiz
     await this.prisma.groupTeacher.deleteMany({ where: { group_id: id } });
     await this.prisma.studentGroup.deleteMany({ where: { group_id: id } });
 
@@ -612,7 +569,7 @@ export class GroupsService {
     }
 
     // Teacher faqat o'z groupini ko'ra oladi
-    const teacherId = group.groupTeachers?.find(gt => gt.teacher_id === userId)?.teacher_id;
+    const teacherId = group.groupTeachers?.find((gt) => gt.teacher_id === userId)?.teacher_id;
 
     if (role === Role.TEACHER && !teacherId) {
       throw new ForbiddenException("You don't have access to this group");
@@ -655,7 +612,7 @@ export class GroupsService {
     });
 
     const completedDates = new Set(
-      completedLessons.map((l) => l.created_at.toISOString().split("T")[0]),
+      completedLessons.map((l) => tashkentDateKey(l.created_at)),
     );
 
     const schedules = {};
@@ -676,7 +633,7 @@ export class GroupsService {
 
       while (currentDate < endOfPeriod) {
         if (targetWeekDays.includes(currentDate.getDay())) {
-          const dateStr = currentDate.toISOString().split("T")[0];
+          const dateStr = tashkentDateKey(currentDate);
           monthDates.push({
             day: currentDate.getDate(),
             month: monthNames[currentDate.getMonth()],
@@ -699,195 +656,104 @@ export class GroupsService {
     dateStr: string,
     currentUser: { id: number; role: Role },
   ) {
-    const { startOfDay, endOfDay } = this.getDayRange(dateStr);
+    const { dateKey, startOfDay, endOfDay } = this.getDayRange(dateStr);
+    if (dateKey > tashkentDateKey(new Date())) {
+      throw new BadRequestException("Kelajakdagi sanaga yo'qlama qilib bo'lmaydi");
+    }
 
-    const existGroup = await this.prisma.group.findFirst({
-      where: {
-        id: groupId,
-        status: Status.active,
-      },
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId, status: Status.active },
       include: {
         courses: { select: { duration_hours: true } },
         groupTeachers: { select: { teacher_id: true } },
       },
     });
-    if (!existGroup) {
+    if (!group) {
       throw new NotFoundException("Bunday guruh topilmadi yoki nofaol.");
     }
 
     // Teacher: faqat o'z guruhi, faqat shu kun va dars vaqti ichida.
-    // ADMIN / SUPERADMIN: cheklovsiz (o'tgan kunlarni ham tahrirlay oladi).
-    if (currentUser.role === Role.TEACHER) {
-      const isTeacherOfGroup = existGroup.groupTeachers.some(
-        (gt) => gt.teacher_id === currentUser.id,
-      );
-      if (!isTeacherOfGroup) {
+    // ADMIN / SUPERADMIN: o'tgan kunlarni ham tahrirlay oladi.
+    const isTeacher = currentUser.role === Role.TEACHER;
+    if (isTeacher) {
+      if (!group.groupTeachers.some((gt) => gt.teacher_id === currentUser.id)) {
         throw new ForbiddenException("Bu sizning guruhingiz emas");
       }
-      assertWithinLessonTime(existGroup, new Date(dateStr));
+      assertWithinLessonTime(group, startOfDay);
     }
 
-    // Check if lesson exists for this date
-    const existLesson = await this.prisma.lesson.findFirst({
-      where: {
-        group_id: groupId,
-        created_at: {
-          gte: startOfDay,
-          lte: endOfDay,
-        },
-      },
-    });
-
-    // If lesson exists -> update topic/description and replace attendances (upsert behavior)
-    if (existLesson) {
-      const updatedLesson = await this.prisma.$transaction(async (tx) => {
-        // update lesson fields
-        const l = await tx.lesson.update({
-          where: { id: existLesson.id },
-          data: {
-            topic: payload.topic,
-            description: payload.description,
-          },
-        });
-
-        // remove old attendances for this lesson (restrict by lesson_id)
-        await tx.attendance.deleteMany({ where: { lesson_id: existLesson.id } });
-
-        // create new attendances if provided
-        if (payload.attendances?.length) {
-          await tx.attendance.createMany({
-            data: payload.attendances.map((a) => ({
-              lesson_id: existLesson.id,
-              student_id: a.student_id,
-              isPresent: a.isPresent,
-              created_at: startOfDay,
-            })),
-          });
-        }
-
-        return l;
-      });
-
-      // fetch attendance list with student info to return
-      const attendances = await this.prisma.attendance.findMany({
-        where: { lesson_id: existLesson.id },
-        include: {
-          students: { select: { id: true, full_name: true, photo: true } },
-        },
-      });
-
-      const groupStudents = await this.prisma.studentGroup.findMany({
-        where: { group_id: groupId, status: Status.active },
-        select: { students: { select: { id: true, full_name: true, photo: true } } },
-      });
-      const students = groupStudents.map((el) => el.students);
-
-      // build a map from student_id -> isPresent (use actual flag from attendance rows)
-      const attMap = new Map(attendances.map((a) => [a.student_id, a.isPresent]));
-
-      const attendanceList = students.map((student) => ({
-        student_id: student.id,
-        full_name: student.full_name,
-        photo: student.photo,
-        isPresent: !!attMap.get(student.id),
-      }));
-
-      return {
-        success: true,
-        message: "Dars yangilandi",
-        data: {
-          lesson: {
-            id: updatedLesson.id,
-            topic: updatedLesson.topic,
-            description: updatedLesson.description,
-            created_at: updatedLesson.created_at,
-          },
-          attendance: attendanceList,
-        },
-      };
+    const attendances = payload.attendances ?? [];
+    const ids = attendances.map((a) => a.student_id);
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException("O'quvchi ro'yxatda takrorlangan");
     }
-
-    // Otherwise create new lesson and attendances
-    // Tranzaksiya ichidagi hali commit qilinmagan darsni REFS tekshiruvi ko'rmaydi,
-    // shuning uchun talabalar shu filialniki ekanini oldindan tekshiramiz
-    if (payload.attendances?.length) {
-      const ids = Array.from(new Set<number>(payload.attendances.map((a) => a.student_id)));
-      const found = await this.prisma.student.count({ where: { id: { in: ids } } });
+    if (ids.length) {
+      const found = await this.prisma.studentGroup.count({
+        where: { group_id: groupId, student_id: { in: ids }, status: Status.active },
+      });
       if (found !== ids.length) {
-        throw new ForbiddenException("Talaba topilmadi yoki boshqa filialga tegishli");
+        throw new ForbiddenException("Talaba bu guruhda faol emas");
       }
     }
 
-    const lesson = await this.prisma.$raw().$transaction(async (tx) => {
-      const l = await tx.lesson.create({
-        data: {
-          group_id: groupId,
-          topic: payload.topic,
-          description: payload.description,
-          created_at: startOfDay,
-        },
+    const author = {
+      teacher_id: isTeacher ? currentUser.id : null,
+      user_id: isTeacher ? null : currentUser.id,
+    };
+    const lessonData = { topic: payload.topic, description: payload.description };
+
+    // Guruh va talabalar yuqorida tekshirilgan
+    const isNew = await this.prisma.$raw().$transaction(async (tx) => {
+      const existing = await tx.lesson.findFirst({
+        where: { group_id: groupId, created_at: { gte: startOfDay, lte: endOfDay } },
+        orderBy: { id: "desc" },
       });
 
-      if (payload.attendances?.length) {
+      const lesson = existing
+        ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
+        : await tx.lesson.create({
+            data: { ...lessonData, ...author, group_id: groupId, created_at: startOfDay },
+          });
+
+      // Faqat yuborilgan o'quvchilarning yozuvi almashtiriladi
+      if (ids.length) {
+        await tx.attendance.deleteMany({
+          where: { lesson_id: lesson.id, student_id: { in: ids } },
+        });
         await tx.attendance.createMany({
-          data: payload.attendances.map((a) => ({
-            lesson_id: l.id,
+          data: attendances.map((a) => ({
+            ...author,
+            lesson_id: lesson.id,
             student_id: a.student_id,
             isPresent: a.isPresent,
             created_at: startOfDay,
           })),
         });
       }
-
-      return l;
+      return !existing;
     });
 
-    // build attendance list for response
-    const attendances = await this.prisma.attendance.findMany({
-      where: { lesson_id: lesson.id },
-      include: { students: { select: { id: true, full_name: true, photo: true } } },
-    });
-
-    const groupStudents = await this.prisma.studentGroup.findMany({
-      where: { group_id: groupId, status: Status.active },
-      select: { students: { select: { id: true, full_name: true, photo: true } } },
-    });
-    const students = groupStudents.map((el) => el.students);
-
-    const attMap = new Map(attendances.map((a) => [a.student_id, a.isPresent]));
-
-    const attendanceList = students.map((student) => ({
-      student_id: student.id,
-      full_name: student.full_name,
-      photo: student.photo,
-      isPresent: !!attMap.get(student.id),
-    }));
-
+    const result = await this.getLessonByDate(groupId, dateKey);
     return {
-      success: true,
-      message: "Dars muvaffaqiyatli yaratildi",
-      data: {
-        lesson: {
-          id: lesson.id,
-          topic: lesson.topic,
-          description: lesson.description,
-          created_at: lesson.created_at,
-        },
-        attendance: attendanceList,
-      },
+      ...result,
+      message: isNew ? "Dars muvaffaqiyatli yaratildi" : "Dars yangilandi",
     };
   }
 
+  // Sana har doim Asia/Tashkent bo'yicha (server vaqt zonasiga bog'liq emas)
   private getDayRange(dateStr?: string) {
-    const date = dateStr ? new Date(dateStr) : new Date();
-    if (isNaN(date.getTime())) {
+    const dateKey = dateStr || tashkentDateKey(new Date());
+    const startOfDay = new Date(`${dateKey}T00:00:00.000+05:00`);
+    const endOfDay = new Date(`${dateKey}T23:59:59.999+05:00`);
+
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) ||
+      isNaN(startOfDay.getTime()) ||
+      tashkentDateKey(startOfDay) !== dateKey
+    ) {
       throw new BadRequestException("Noto'g'ri sana (YYYY-MM-DD kutilgan)");
     }
-    const startOfDay = new Date(date);
-    startOfDay.setHours(0, 0, 0, 0);
-    const endOfDay = new Date(date);
-    endOfDay.setHours(23, 59, 59, 999);
-    return { startOfDay, endOfDay };
+    return { dateKey, startOfDay, endOfDay };
   }
 
   async getLessonByDate(groupId: number, dateStr?: string) {
@@ -904,6 +770,7 @@ export class GroupsService {
           lte: endOfDay,
         },
       },
+      orderBy: { id: "desc" },
     });
 
     if (!lesson) {
@@ -911,25 +778,8 @@ export class GroupsService {
     }
 
     const attendances = await this.prisma.attendance.findMany({
-      where: {
-        lesson_id: lesson.id,
-        lesson: {
-          group_id: groupId,
-        },
-        created_at: {
-          gte: startOfDay,
-          lte: endOfDay,
-        },
-      },
-      include: {
-        students: {
-          select: {
-            id: true,
-            full_name: true,
-            photo: true,
-          },
-        },
-      },
+      where: { lesson_id: lesson.id },
+      orderBy: { id: "asc" },
     });
 
     const groupStudents = await this.prisma.studentGroup.findMany({
@@ -960,15 +810,162 @@ export class GroupsService {
     return {
       success: true,
       data: {
-        lesson: lesson
-          ? {
-              id: lesson.id,
-              topic: lesson.topic,
-              description: lesson.description,
-              created_at: lesson.created_at,
-            }
-          : null,
+        lesson: {
+          id: lesson.id,
+          topic: lesson.topic,
+          description: lesson.description,
+          created_at: lesson.created_at,
+        },
         attendance: attendanceList,
+      },
+    };
+  }
+
+  async getJournal(
+    groupId: number,
+    month: string | undefined,
+    userId: number,
+    role: Role,
+  ) {
+    const todayKey = tashkentDateKey(new Date());
+    const monthKey = month || todayKey.slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) {
+      throw new BadRequestException("month noto'g'ri (YYYY-MM kutilgan)");
+    }
+
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId },
+      select: {
+        id: true,
+        start_date: true,
+        week_day: true,
+        groupTeachers: { select: { teacher_id: true } },
+      },
+    });
+    if (!group) throw new NotFoundException("Bunday guruh topilmadi.");
+
+    if (
+      role === Role.TEACHER &&
+      !group.groupTeachers.some((gt) => gt.teacher_id === userId)
+    ) {
+      throw new ForbiddenException("Bu sizning guruhingiz emas");
+    }
+
+    const [lessons, studentGroups] = await Promise.all([
+      this.prisma.lesson.findMany({
+        // Faqat yo'qlamasi bor darslar "o'tilgan" hisoblanadi
+        where: { group_id: groupId, attendances: { some: {} } },
+        select: { id: true, topic: true, created_at: true },
+        orderBy: { id: "asc" },
+      }),
+      this.prisma.studentGroup.findMany({
+        where: { group_id: groupId, status: Status.active },
+        select: { students: { select: { id: true, full_name: true } } },
+      }),
+    ]);
+
+    const students = studentGroups
+      .map((sg) => sg.students)
+      .sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+    // Dars sanasi = Lesson.created_at ning Asia/Tashkent bo'yicha kuni
+    const lessonDate = new Map<number, string>();
+    const lessonByDate = new Map<string, { topic: string }>();
+    for (const l of lessons) {
+      const key = tashkentDateKey(l.created_at);
+      lessonDate.set(l.id, key);
+      lessonByDate.set(key, { topic: l.topic }); // bir kunda bir nechta bo'lsa, oxirgisi
+    }
+
+    // Yo'qlama: talaba -> { sana: keldi/kelmadi }. Bir xil sana uchun oxirgi yozuv (katta id) hisobga olinadi
+    const records = new Map<number, Record<string, boolean>>();
+    for (const s of students) records.set(s.id, {});
+
+    const lessonIds = lessons.map((l) => l.id);
+    const studentIds = students.map((s) => s.id);
+    if (lessonIds.length && studentIds.length) {
+      const attendances = await this.prisma.attendance.findMany({
+        where: {
+          lesson_id: { in: lessonIds },
+          student_id: { in: studentIds },
+        },
+        select: { lesson_id: true, student_id: true, isPresent: true },
+        orderBy: { id: "asc" },
+      });
+      for (const a of attendances) {
+        const date = lessonDate.get(a.lesson_id);
+        if (date) records.get(a.student_id)![date] = a.isPresent;
+      }
+    }
+
+    // Kunlar: guruhning dars kunlari (start_date dan boshlab) + dars o'tilgan boshqa kunlar
+    const WEEK_DAYS = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const [y, m] = monthKey.split("-").map(Number);
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const startKey = tashkentDateKey(group.start_date);
+    const scheduled = new Set<string>(group.week_day);
+
+    const days: {
+      date: string;
+      status: "held" | "today" | "missed" | "upcoming";
+      topic?: string;
+    }[] = [];
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = `${monthKey}-${String(d).padStart(2, "0")}`;
+      const weekDay = WEEK_DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      const lesson = lessonByDate.get(date);
+      const isScheduled = scheduled.has(weekDay) && date >= startKey;
+      if (!isScheduled && !lesson) continue;
+
+      if (lesson) days.push({ date, status: "held", topic: lesson.topic });
+      else if (date === todayKey) days.push({ date, status: "today" });
+      else if (date < todayKey) days.push({ date, status: "missed" });
+      else days.push({ date, status: "upcoming" });
+    }
+
+    const stat = (rec: Record<string, boolean>, prefix?: string) => {
+      let present = 0;
+      let total = 0;
+      for (const [date, isPresent] of Object.entries(rec)) {
+        if (prefix && !date.startsWith(prefix)) continue;
+        total++;
+        if (isPresent) present++;
+      }
+      return {
+        present,
+        total,
+        percent: total ? Math.round((present / total) * 100) : 0,
+      };
+    };
+
+    // Oy navigatsiyasi chegarasi: guruh boshlangan oydan, bugungi oygacha (yoki oxirgi dars oyigacha)
+    const months = [
+      startKey.slice(0, 7),
+      ...Array.from(lessonDate.values()).map((k) => k.slice(0, 7)),
+    ];
+    const from = months.reduce((a, b) => (b < a ? b : a));
+    const to = [todayKey.slice(0, 7), ...months].reduce((a, b) => (b > a ? b : a));
+
+    return {
+      success: true,
+      data: {
+        range: { from, to },
+        days,
+        students: students.map((s) => {
+          const rec = records.get(s.id)!;
+          const monthRecords: Record<string, boolean> = {};
+          for (const day of days) {
+            if (day.date in rec) monthRecords[day.date] = rec[day.date];
+          }
+          return {
+            id: s.id,
+            full_name: s.full_name,
+            records: monthRecords,
+            month: stat(rec, monthKey),
+            course: stat(rec),
+          };
+        }),
       },
     };
   }
