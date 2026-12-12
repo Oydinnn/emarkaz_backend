@@ -12,7 +12,8 @@ import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
-import { assertWithinLessonTime, tashkentDateKey } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, lessonDateValue, tashkentDateKey } from "src/common/utils/lesson-time";
+import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 
 
 import { assertGroupRules } from "./group-checks";
@@ -656,7 +657,7 @@ export class GroupsService {
     dateStr: string,
     currentUser: { id: number; role: Role },
   ) {
-    const { dateKey, startOfDay, endOfDay } = this.getDayRange(dateStr);
+    const { dateKey, startOfDay } = this.getDayRange(dateStr);
     if (dateKey > tashkentDateKey(new Date())) {
       throw new BadRequestException("Kelajakdagi sanaga yo'qlama qilib bo'lmaydi");
     }
@@ -703,35 +704,45 @@ export class GroupsService {
     const lessonData = { topic: payload.topic, description: payload.description };
 
     // Guruh va talabalar yuqorida tekshirilgan
-    const isNew = await this.prisma.$raw().$transaction(async (tx) => {
-      const existing = await tx.lesson.findFirst({
-        where: { group_id: groupId, created_at: { gte: startOfDay, lte: endOfDay } },
-        orderBy: { id: "desc" },
-      });
+    // Bir kunga bitta dars: bazadagi UNIQUE(group_id, lesson_date) kafolatlaydi.
+    // Bir vaqtda ikki so'rov kelsa, ikkinchisi P2002 oladi va qayta urinishda mavjud darsni yangilaydi.
+    const lessonDate = lessonDateValue(dateKey);
+    const isNew = await retryOnUniqueViolation(() =>
+      this.prisma.$raw().$transaction(async (tx) => {
+        const existing = await tx.lesson.findUnique({
+          where: { group_id_lesson_date: { group_id: groupId, lesson_date: lessonDate } },
+        });
 
-      const lesson = existing
-        ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
-        : await tx.lesson.create({
-            data: { ...lessonData, ...author, group_id: groupId, created_at: startOfDay },
+        const lesson = existing
+          ? await tx.lesson.update({ where: { id: existing.id }, data: lessonData })
+          : await tx.lesson.create({
+              data: {
+                ...lessonData,
+                ...author,
+                group_id: groupId,
+                lesson_date: lessonDate,
+                created_at: startOfDay,
+              },
+            });
+
+        // Faqat yuborilgan o'quvchilarning yozuvi almashtiriladi
+        if (ids.length) {
+          await tx.attendance.deleteMany({
+            where: { lesson_id: lesson.id, student_id: { in: ids } },
           });
-
-      // Faqat yuborilgan o'quvchilarning yozuvi almashtiriladi
-      if (ids.length) {
-        await tx.attendance.deleteMany({
-          where: { lesson_id: lesson.id, student_id: { in: ids } },
-        });
-        await tx.attendance.createMany({
-          data: attendances.map((a) => ({
-            ...author,
-            lesson_id: lesson.id,
-            student_id: a.student_id,
-            isPresent: a.isPresent,
-            created_at: startOfDay,
-          })),
-        });
-      }
-      return !existing;
-    });
+          await tx.attendance.createMany({
+            data: attendances.map((a) => ({
+              ...author,
+              lesson_id: lesson.id,
+              student_id: a.student_id,
+              isPresent: a.isPresent,
+              created_at: startOfDay,
+            })),
+          });
+        }
+        return !existing;
+      }),
+    );
 
     const result = await this.getLessonByDate(groupId, dateKey);
     return {
@@ -761,7 +772,7 @@ export class GroupsService {
     dateStr?: string,
     currentUser?: { id: number; role: Role },
   ) {
-    const { startOfDay, endOfDay } = this.getDayRange(dateStr);
+    const { dateKey } = this.getDayRange(dateStr);
 
     const group = await this.prisma.group.findFirst({
       where: { id: groupId },
@@ -778,14 +789,7 @@ export class GroupsService {
     }
 
     const lesson = await this.prisma.lesson.findFirst({
-      where: {
-        group_id: groupId,
-        created_at: {
-          gte: startOfDay,
-          lte: endOfDay,
-        },
-      },
-      orderBy: { id: "desc" },
+      where: { group_id: groupId, lesson_date: lessonDateValue(dateKey) },
     });
 
     if (!lesson) {

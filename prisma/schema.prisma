@@ -117,6 +117,12 @@ model Student {
   birth_date DateTime
   address    String
   photo      String?
+  parent_full_name String?
+  parent_phone     String?
+  parent_relation  String?
+  extra_phone      String?
+  telegram         String?
+  note             String?
   status     StudentStatus @default(active)
   created_at DateTime      @default(now())
   update_at  DateTime      @default(now())
@@ -252,6 +258,8 @@ model Lesson {
   user_id     Int?
   topic       String
   description String?
+  /// Dars kuni (Asia/Tashkent bo'yicha). Bir guruhda bir kunga bitta dars.
+  lesson_date DateTime @db.Date
   status      Status   @default(active)
   created_at  DateTime @default(now())
   update_at   DateTime @updatedAt
@@ -262,6 +270,8 @@ model Lesson {
   homework     Homework[]
   attendances  Attendance[]
   lessonVideos LessonVideo[]
+
+  @@unique([group_id, lesson_date])
 }
 
 model Attendance {
@@ -278,6 +288,8 @@ model Attendance {
   users    User?    @relation(fields: [user_id], references: [id])
   students Student  @relation(fields: [student_id], references: [id])
   lesson   Lesson   @relation(fields: [lesson_id], references: [id])
+
+  @@unique([lesson_id, student_id])
 }
 
 model Homework {

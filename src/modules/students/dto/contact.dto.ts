@@ -1,0 +1,59 @@
+import { ApiPropertyOptional } from "@nestjs/swagger";
+import { Transform } from "class-transformer";
+import {
+  IsIn,
+  IsMobilePhone,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from "class-validator";
+
+// Bo'sh qator null ga aylanadi: tahrirlashda maydonni tozalash uchun
+const emptyToNull = ({ value }: { value: unknown }) =>
+  typeof value === "string" ? value.trim() || null : value;
+
+export const PARENT_RELATIONS = ["father", "mother", "guardian", "other"];
+
+// Ota-ona va qo'shimcha aloqa ma'lumotlari (hammasi ixtiyoriy)
+export class StudentContactDto {
+  @ApiPropertyOptional({ description: "Ota-ona yoki vasiyning F.I.O." })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsString()
+  @MaxLength(120)
+  parent_full_name?: string | null;
+
+  @ApiPropertyOptional({ example: "+998901234567" })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsMobilePhone()
+  parent_phone?: string | null;
+
+  @ApiPropertyOptional({ enum: PARENT_RELATIONS })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsIn(PARENT_RELATIONS)
+  parent_relation?: string | null;
+
+  @ApiPropertyOptional({ example: "+998901234567" })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsMobilePhone()
+  extra_phone?: string | null;
+
+  @ApiPropertyOptional({ example: "@username" })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @Matches(/^(@|https?:\/\/t\.me\/)?[A-Za-z0-9_]{4,32}$/, {
+    message: "Telegram username noto'g'ri",
+  })
+  telegram?: string | null;
+
+  @ApiPropertyOptional({ description: "Adminning ichki izohi" })
+  @IsOptional()
+  @Transform(emptyToNull)
+  @IsString()
+  @MaxLength(500)
+  note?: string | null;
+}

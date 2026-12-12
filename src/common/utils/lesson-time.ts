@@ -39,6 +39,11 @@ export function tashkentDateKey(date: Date) {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** "YYYY-MM-DD" ni Lesson.lesson_date (@db.Date) uchun Date ga aylantiradi (UTC yarim tun, kun siljimaydi) */
+export function lessonDateValue(dateKey: string) {
+  return new Date(`${dateKey}T00:00:00.000Z`);
+}
+
 /** Faqat TEACHER uchun chaqiriladi. Admin/SuperAdmin uchun tekshiruv yo'q. */
 export function assertWithinLessonTime(
   group: {

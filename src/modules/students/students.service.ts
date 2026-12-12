@@ -1,5 +1,6 @@
 // src/modules/students/students.service.ts
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -12,12 +13,48 @@ import { PaginationDto } from "./dto/pagination.dto";
 import { EmailService } from "src/common/email/email.service";
 import { filterDto } from "./dto/search";
 import { UpdateStudentDto } from "./dto/update.dto";
+import { StudentContactDto } from "./dto/contact.dto";
+import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { CreateHomeworkAnswerDto } from "./dto/createHomeworkAnswer.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import {
   assertUsernameFree,
   normalizeUsername,
 } from "src/common/utills/username";
+
+// Tug'ilgan sana bo'yicha yosh (Toshkent vaqti bilan)
+function ageOf(birth: string | Date): number {
+  const b = typeof birth === "string" ? birth.slice(0, 10) : tashkentDateKey(birth);
+  const [by, bm, bd] = b.split("-").map(Number);
+  const [ty, tm, td] = tashkentDateKey(new Date()).split("-").map(Number);
+  return ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0);
+}
+
+const CONTACT_FIELDS = [
+  "parent_full_name",
+  "parent_phone",
+  "parent_relation",
+  "extra_phone",
+  "telegram",
+  "note",
+] as const;
+
+// Yuborilmagan maydonga tegilmaydi, null yuborilsa tozalanadi
+function contactData(payload: StudentContactDto) {
+  const data: Record<string, string | null> = {};
+  for (const key of CONTACT_FIELDS) {
+    const value = payload[key];
+    if (value === undefined) continue;
+    data[key] =
+      key === "telegram" && value
+        ? value.replace(/^(?:https?:\/\/t\.me\/|@)/i, "")
+        : value;
+  }
+  return data;
+}
+
+const percentOf = (present: number, total: number) =>
+  total ? Math.round((present / total) * 100) : 0;
 
 @Injectable()
 export class StudentsService {
@@ -118,6 +155,12 @@ export class StudentsService {
         birth_date: true,
         created_at: true,
         status: true,
+        parent_full_name: true,
+        parent_phone: true,
+        parent_relation: true,
+        extra_phone: true,
+        telegram: true,
+        note: true,
         studentGroups: {
           select: {
             groups: {
@@ -152,6 +195,12 @@ export class StudentsService {
         birth_date: student.birth_date,
         created_at: student.created_at,
         groups: student.studentGroups.map((group) => group.groups),
+        parent_full_name: student.parent_full_name,
+        parent_phone: student.parent_phone,
+        parent_relation: student.parent_relation,
+        extra_phone: student.extra_phone,
+        telegram: student.telegram,
+        note: student.note,
       };
     });
 
@@ -171,6 +220,19 @@ export class StudentsService {
   async createStudent(payload: CreateStudentDto, filename?: string) {
     const { groups } = payload;
     const username = normalizeUsername(payload.username);
+
+    // 18 yoshga to'lmagan o'quvchi uchun ota-ona ma'lumoti majburiy
+    if (
+      ageOf(payload.birth_date) < 18 &&
+      (!payload.parent_full_name || !payload.parent_phone)
+    ) {
+      throw new BadRequestException(
+        "18 yoshga to'lmagan o'quvchi uchun ota-ona F.I.O. va telefoni majburiy",
+      );
+    }
+    await this.assertGroupsExist(
+      Array.from(new Set((groups ?? []).filter((g) => !isNaN(g) && g > 0))),
+    );
 
     const existStudent = await this.prisma.student.findFirst({
       where: {
@@ -197,6 +259,7 @@ export class StudentsService {
         birth_date: new Date(payload.birth_date),
         password: hashPass,
         address: payload.address,
+        ...contactData(payload),
         branch_id: currentBranchId(),
       },
     });
@@ -262,6 +325,119 @@ export class StudentsService {
     };
   }
 
+  private async assertGroupsExist(groupIds: number[]) {
+    if (!groupIds.length) return;
+    const found = await this.prisma.group.count({
+      where: { id: { in: groupIds } },
+    });
+    if (found !== groupIds.length) {
+      throw new NotFoundException("Guruh topilmadi yoki boshqa filialga tegishli");
+    }
+  }
+
+  // Ko'rish oynasi uchun to'liq profil (faqat admin): ota-ona, guruhlar, davomat
+  async getStudentProfile(id: number) {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        full_name: true,
+        username: true,
+        phone: true,
+        extra_phone: true,
+        telegram: true,
+        photo: true,
+        address: true,
+        birth_date: true,
+        status: true,
+        created_at: true,
+        parent_full_name: true,
+        parent_phone: true,
+        parent_relation: true,
+        note: true,
+        studentGroups: {
+          where: { status: Status.active },
+          select: {
+            created_at: true,
+            groups: {
+              select: {
+                id: true,
+                name: true,
+                status: true,
+                start_date: true,
+                start_time: true,
+                week_day: true,
+                courses: { select: { name: true, duration_hours: true } },
+                rooms: { select: { name: true } },
+                groupTeachers: {
+                  select: { teacher: { select: { id: true, full_name: true } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!student) {
+      throw new NotFoundException("Student not found");
+    }
+
+    const rows = await this.prisma.attendance.findMany({
+      where: { student_id: id },
+      select: {
+        lesson_id: true,
+        isPresent: true,
+        lesson: { select: { group_id: true } },
+      },
+      orderBy: { id: "asc" },
+    });
+
+    // Bir darsga bir nechta yozuv bo'lsa, oxirgisi hisobga olinadi
+    const byLesson = new Map<number, { group_id: number; isPresent: boolean }>();
+    for (const r of rows) {
+      byLesson.set(r.lesson_id, {
+        group_id: r.lesson.group_id,
+        isPresent: r.isPresent,
+      });
+    }
+    const stat = (groupId?: number) => {
+      let present = 0;
+      let total = 0;
+      for (const v of byLesson.values()) {
+        if (groupId !== undefined && v.group_id !== groupId) continue;
+        total++;
+        if (v.isPresent) present++;
+      }
+      return { present, total, percent: percentOf(present, total) };
+    };
+
+    const { studentGroups, ...info } = student;
+
+    return {
+      success: true,
+      data: {
+        ...info,
+        age: ageOf(student.birth_date),
+        attendance: stat(),
+        groups: studentGroups.map((sg) => ({
+          id: sg.groups.id,
+          name: sg.groups.name,
+          status: sg.groups.status,
+          start_date: sg.groups.start_date,
+          start_time: sg.groups.start_time,
+          week_day: sg.groups.week_day,
+          course: sg.groups.courses?.name ?? null,
+          duration_minutes: sg.groups.courses?.duration_hours ?? null,
+          room: sg.groups.rooms?.name ?? null,
+          teachers: sg.groups.groupTeachers.map((gt) => gt.teacher),
+          joined_at: sg.created_at,
+          attendance: stat(sg.groups.id),
+        })),
+      },
+    };
+  }
+
   // 5. updateStudent
   async updateStudent(
     id: number,
@@ -279,6 +455,11 @@ export class StudentsService {
     }
 
     const updateData: any = {};
+
+    const validGroups = Array.isArray(groups)
+      ? Array.from(new Set(groups.filter((gId) => !isNaN(gId) && gId > 0)))
+      : null;
+    if (validGroups) await this.assertGroupsExist(validGroups);
 
     if (payload.username) {
       const username = normalizeUsername(payload.username);
@@ -298,6 +479,7 @@ export class StudentsService {
     if (payload.birth_date)
       updateData.birth_date = new Date(payload.birth_date);
     if (filename) updateData.photo = filename;
+    Object.assign(updateData, contactData(payload));
 
     if (payload.password) {
       updateData.password = await bcrypt.hash(payload.password, 10);
@@ -309,14 +491,21 @@ export class StudentsService {
         data: updateData,
       });
 
-    if (groups && Array.isArray(groups)) {
-      await this.prisma.studentGroup.deleteMany({ where: { student_id: id } });
-      const validGroups = groups.filter((gId) => !isNaN(gId) && gId > 0);
-      if (validGroups.length > 0) {
-        await this.prisma.studentGroup.createMany({
-          data: validGroups.map((group_id) => ({ student_id: id, group_id })),
+    // Qolgan guruhlarning yozuvi (qo'shilgan sanasi) saqlanadi, faqat chiqarilganlar o'chadi
+    if (validGroups) {
+      await this.prisma.$raw().$transaction(async (tx) => {
+        await tx.studentGroup.deleteMany({
+          where: { student_id: id, group_id: { notIn: validGroups } },
         });
-      }
+        await tx.studentGroup.updateMany({
+          where: { student_id: id, group_id: { in: validGroups } },
+          data: { status: Status.active },
+        });
+        await tx.studentGroup.createMany({
+          data: validGroups.map((group_id) => ({ student_id: id, group_id })),
+          skipDuplicates: true,
+        });
+      });
     }
 
     return {
