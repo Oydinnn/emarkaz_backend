@@ -262,6 +262,24 @@ export class FinanceService {
       });
       if (overlap) throw new ConflictException("Bu davrda o'quvchida chegirma bor. Avval uni bekor qiling.");
 
+      // Oyligi tasdiqlangan oylar qulflangan: chegirma ularga ta'sir qilmaydi, shuning uchun bermaymiz
+      const locked = await tx.studentCharge.findMany({
+        where: {
+          student_id: dto.student_id, group_id: dto.group_id,
+          month: dto.to_month ? { gte: dto.from_month, lte: dto.to_month } : { gte: dto.from_month },
+          payrollItems: { some: {} },
+        },
+        select: { month: true },
+        orderBy: { month: "asc" },
+      });
+      if (locked.length) {
+        const months = locked.map((c) => c.month).join(", ");
+        throw new ConflictException(
+          `${months} oyligi tasdiqlangan, chegirma bu oyga ta'sir qilmaydi. ` +
+          `Avval oylik tasdig'ini bekor qiling yoki chegirmani keyingi oydan boshlang.`,
+        );
+      }
+
       const discount = await tx.discount.create({
         data: { ...dto, branch_id: branchId, created_by: actor.id },
       });
