@@ -23,6 +23,7 @@ import { AuthGuard } from 'src/common/guards/jwt-auth.guard';
 import { Roles } from 'src/common/decorators/role';
 import { Role } from '@prisma/client';
 import { RolesGuard } from 'src/common/guards/role.guard';
+import { BranchOwnerGuard } from 'src/common/guards/branch-owner.guard';
 import { ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 
 const IMAGE_EXT: Record<string, string> = {
@@ -47,9 +48,9 @@ export class UsersController {
     }
 
     @ApiOperation({
-        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`
+        summary: `${Role.SUPERADMIN}, filialning asosiy admini: yangi admin yaratish`
     })
-    @UseGuards(AuthGuard, RolesGuard)
+    @UseGuards(AuthGuard, RolesGuard, BranchOwnerGuard)
     @Roles(Role.ADMIN, Role.SUPERADMIN)
     @Post("admin")
     createAdmin(@Body() payload: CreateAdminDto) {
@@ -57,7 +58,7 @@ export class UsersController {
     }
 
     @ApiOperation({
-        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}: adminni tahrirlash, parol, status`
+        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}: adminni tahrirlash, parol, status (oddiy admin faqat o'zini)`
     })
     @UseGuards(AuthGuard, RolesGuard)
     @Roles(Role.ADMIN, Role.SUPERADMIN)

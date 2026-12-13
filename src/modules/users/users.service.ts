@@ -99,6 +99,18 @@ export class UsersService {
             throw new ForbiddenException("Filialning asosiy adminini faqat o'zi yoki SUPERADMIN o'zgartiradi");
         }
 
+        // Oddiy admin faqat o'zini o'zgartiradi; boshqa adminlarni faqat asosiy admin o'zgartiradi.
+        // Asosiy admin belgisi tokendan emas, har safar bazadan o'qiladi.
+        if (actor.role !== Role.SUPERADMIN && target.id !== actor.id) {
+            const me = await raw.user.findUnique({
+                where: { id: actor.id },
+                select: { is_branch_owner: true },
+            });
+            if (!me?.is_branch_owner) {
+                throw new ForbiddenException("Siz faqat o'z hisobingizni o'zgartira olasiz");
+            }
+        }
+
         // O'zini nofaol qila olmaydi
         if (payload.status && payload.status !== Status.active && target.id === actor.id) {
             throw new BadRequestException("O'zingizni nofaol qila olmaysiz");
