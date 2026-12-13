@@ -21,6 +21,12 @@ import {
 export class FinanceController {
   constructor(private readonly service: FinanceService) {}
 
+  /** Frontend tugmalarni ko'rsatish uchun: men asosiy adminmanmi? */
+  @Get("access")
+  access(@Req() req) {
+    return this.service.access(req.user);
+  }
+
   @Get("charges")
   getCharges(@Query() q: ChargesQueryDto) {
     return this.service.getCharges(q.group_id, q.month);

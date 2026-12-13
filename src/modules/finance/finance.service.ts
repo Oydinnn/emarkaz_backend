@@ -105,6 +105,16 @@ export class FinanceService {
     return payments.reduce((s, p) => (p.cancelled_at ? s : s + Number(p.amount)), 0);
   }
 
+  /** Joriy foydalanuvchi filialning asosiy adminimi (SUPERADMIN ham ruxsatli) */
+  async access(actor: Actor) {
+    if (actor.role === Role.SUPERADMIN) return { success: true, data: { is_owner: true } };
+    const u = await this.prisma.$raw().user.findUnique({
+      where: { id: actor.id },
+      select: { is_branch_owner: true },
+    });
+    return { success: true, data: { is_owner: u?.is_branch_owner === true } };
+  }
+
   // ───────── To'lovlar ─────────
 
   /** Guruhning bir oylik to'lov holati: hali to'lamaganlar ham chiqadi */
@@ -119,12 +129,19 @@ export class FinanceService {
       include: { payments: { orderBy: { id: "asc" } }, student: { select: { id: true, full_name: true } } },
     });
 
+    const adminIds = [...new Set(charges.flatMap((c) => c.payments.map((p) => p.created_by)))];
+    const admins = await db.user.findMany({
+      where: { id: { in: adminIds } },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    const adminName = new Map(admins.map((a) => [a.id, `${a.first_name} ${a.last_name}`]));
+
     const rows = charges.map((c) => ({
       student: c.student,
       price: Number(c.price),
       discount: Number(c.discount_amount),
       paid: this.paidSum(c.payments),
-      payments: c.payments,
+      payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
     }));
 
     if (month >= monthOf(group.start_date)) {
