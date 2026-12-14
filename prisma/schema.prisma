@@ -180,6 +180,10 @@ model Course {
   price          Decimal
   duration_month Int
   duration_hours Int
+  /// MONTHLY: har oy to'lanadi. PACKAGE: har package_lessons ta dars uchun to'lanadi
+  billing_type    BillingType @default(MONTHLY)
+  /// Faqat PACKAGE uchun: paketdagi darslar soni (masalan 8)
+  package_lessons Int?
   status         Status   @default(active)
   created_at     DateTime @default(now())
   update_at      DateTime @default(now())
@@ -231,6 +235,7 @@ model Group {
   groupTeachers   GroupTeacher[]
   homeworkResults HomeworkResult[]
   lessonPlans LessonPlan[]
+  lessonCancels LessonCancel[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -296,6 +301,8 @@ model Attendance {
   lesson_id  Int
   student_id Int
   isPresent  Boolean
+  /// Faqat kelmaganda: true bo'lsa sababli (paketdan dars ayrilmaydi). Asosiy admin belgilaydi
+  excused    Boolean  @default(false)
   created_at DateTime @default(now())
   update_at  DateTime @updatedAt
 
@@ -394,6 +401,27 @@ model LessonPlan {
 }
 
 // ============ Moliya: to'lov, chegirma, ustoz oyligi ============
+enum BillingType {
+  MONTHLY
+  PACKAGE
+}
+
+/// Bekor qilingan dars kuni (bayram va h.k.). Shu kuni dars va yo'qlama bo'lmaydi
+model LessonCancel {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  group_id   Int
+  date       DateTime @db.Date
+  reason     String
+  created_by Int
+  created_at DateTime @default(now())
+
+  group Group @relation(fields: [group_id], references: [id], onDelete: Cascade)
+
+  @@unique([group_id, date])
+  @@index([branch_id])
+}
+
 enum RateType {
   FIXED
   PERCENT

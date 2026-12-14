@@ -34,6 +34,7 @@ export const TENANT_MODELS: Record<string, Rule> = {
   Payroll: { kind: 'direct' },
   PayrollItem: { kind: 'direct' },
   AuditLog: { kind: 'direct' },
+  LessonCancel: { kind: 'direct' },
 };
 
 const GLOBAL_MODELS = new Set(['Branch']);
@@ -62,6 +63,7 @@ const REFS: Record<string, Record<string, string>> = {
   LessonPlan: { group_id: 'Group' },
   TeacherRate: { group_id: 'Group', teacher_id: 'Teacher' },
   Discount: { group_id: 'Group', student_id: 'Student' },
+  LessonCancel: { group_id: 'Group' },
   StudentCharge: { group_id: 'Group', student_id: 'Student' },
   Payment: { charge_id: 'StudentCharge' },
   Payroll: { teacher_id: 'Teacher' },
