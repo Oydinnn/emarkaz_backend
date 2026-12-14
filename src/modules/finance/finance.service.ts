@@ -58,10 +58,72 @@ export class FinanceService {
   private async loadGroup(tx: Tx, branchId: number, groupId: number) {
     const group = await tx.group.findFirst({
       where: { id: groupId, branch_id: branchId },
-      include: { courses: { select: { price: true } } },
+      include: { courses: { select: { price: true, billing_type: true } } },
     });
     if (!group) throw new NotFoundException("Guruh topilmadi");
     return group;
+  }
+
+  /**
+   * O'tgan oydagi sababli (S) darslar puli: shu oy to'lovidan ayriladi.
+   * 1 dars = o'tgan oy (narx − chegirma) ÷ o'tgan oydagi dars kunlari. Faqat oylik kurslar.
+   */
+  private async creditFor(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
+    const none = { credit_amount: 0, credit_from: null as string | null, credit_dates: [] as string[] };
+    const group = await this.loadGroup(tx, branchId, groupId);
+    if (group.courses.billing_type !== "MONTHLY") return none;
+
+    const [y, m] = month.split("-").map(Number);
+    const prev = monthOf(new Date(Date.UTC(y, m - 2, 15)));
+    if (prev < monthOf(group.start_date)) return none;
+
+    const b = monthBounds(prev);
+    const rows = await tx.attendance.findMany({
+      where: {
+        student_id: studentId, isPresent: false, excused: true,
+        lesson: {
+          group_id: groupId, status: "active",
+          lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
+        },
+      },
+      select: { lesson: { select: { lesson_date: true } } },
+    });
+    if (!rows.length) return none;
+
+    const cancels = await tx.lessonCancel.findMany({
+      where: { group_id: groupId, date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) } },
+      select: { date: true },
+    });
+    const planned = plannedLessonCount(prev, group.week_day, toIso(group.start_date), new Set(cancels.map((c) => toIso(c.date))));
+    if (planned <= 0) return none;
+
+    const prevCharge = await tx.studentCharge.findUnique({
+      where: { student_id_group_id_month: { student_id: studentId, group_id: groupId, month: prev } },
+    });
+    const prevPrice = prevCharge ? Number(prevCharge.price) : Number(group.courses.price);
+    const prevDiscount = prevCharge
+      ? Number(prevCharge.discount_amount)
+      : (await this.discountFor(tx, studentId, groupId, prev, prevPrice)).discount_amount;
+
+    const dates = rows.map((r) => toIso(r.lesson.lesson_date)).sort();
+    const count = Math.min(dates.length, planned);
+    return {
+      credit_amount: Math.round(((prevPrice - prevDiscount) / planned) * count),
+      credit_from: prev,
+      credit_dates: dates,
+    };
+  }
+
+  /** Oy hisobi bor bo'lsa, undagi sababli darslar pulini qayta hisoblaydi */
+  private async refreshCredit(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
+    const charge = await tx.studentCharge.findUnique({
+      where: { student_id_group_id_month: { student_id: studentId, group_id: groupId, month } },
+    });
+    if (!charge) return;
+    const c = await this.creditFor(tx, branchId, studentId, groupId, month);
+    if (Number(charge.credit_amount) !== c.credit_amount) {
+      await tx.studentCharge.update({ where: { id: charge.id }, data: { credit_amount: c.credit_amount } });
+    }
   }
 
   /** Shu oy uchun chegirma (bitta o'quvchi+guruhga bir vaqtda bitta chegirma) */
@@ -95,10 +157,12 @@ export class FinanceService {
     if (!member) throw new BadRequestException("O'quvchi bu guruhda emas");
 
     const price = Number(group.courses.price);
+    const credit = await this.creditFor(tx, branchId, studentId, groupId, month);
     return tx.studentCharge.create({
       data: {
         branch_id: branchId, student_id: studentId, group_id: groupId, month, price,
         ...(await this.discountFor(tx, studentId, groupId, month, price)),
+        credit_amount: credit.credit_amount,
       },
     });
   }
@@ -138,13 +202,26 @@ export class FinanceService {
     });
     const adminName = new Map(admins.map((a) => [a.id, `${a.first_name} ${a.last_name}`]));
 
-    const rows = charges.map((c) => ({
-      student: c.student,
-      price: Number(c.price),
-      discount: Number(c.discount_amount),
-      paid: this.paidSum(c.payments),
-      payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
-    }));
+    type Row = {
+      student: { id: number; full_name: string };
+      price: number; discount: number;
+      credit: number; credit_from: string | null; credit_dates: string[];
+      paid: number; payments: unknown[];
+    };
+    const rows: Row[] = [];
+    for (const c of charges) {
+      const cr = await this.creditFor(db, branchId, c.student_id, groupId, month);
+      rows.push({
+        student: c.student,
+        price: Number(c.price),
+        discount: Number(c.discount_amount),
+        credit: Number(c.credit_amount),
+        credit_from: cr.credit_from,
+        credit_dates: cr.credit_dates,
+        paid: this.paidSum(c.payments),
+        payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
+      });
+    }
 
     if (month >= monthOf(group.start_date)) {
       const members = await db.studentGroup.findMany({
@@ -158,14 +235,22 @@ export class FinanceService {
       for (const m of members) {
         if (monthOf(m.created_at) > month) continue;
         const d = await this.discountFor(db, m.student_id, groupId, month, price);
-        rows.push({ student: m.students, price, discount: d.discount_amount, paid: 0, payments: [] });
+        const cr = await this.creditFor(db, branchId, m.student_id, groupId, month);
+        rows.push({
+          student: m.students, price, discount: d.discount_amount,
+          credit: cr.credit_amount, credit_from: cr.credit_from, credit_dates: cr.credit_dates,
+          paid: 0, payments: [],
+        });
       }
     }
 
     return {
       success: true,
       data: rows
-        .map((r) => ({ ...r, due: r.price - r.discount, debt: Math.max(0, r.price - r.discount - r.paid) }))
+        .map((r) => {
+          const due = Math.max(0, r.price - r.discount - r.credit);
+          return { ...r, due, debt: Math.max(0, due - r.paid), overpaid: Math.max(0, r.paid - due) };
+        })
         .sort((a, b) => a.student.full_name.localeCompare(b.student.full_name)),
     };
   }
@@ -180,7 +265,8 @@ export class FinanceService {
     return this.transaction(branchId, async (tx) => {
       const charge = await this.ensureCharge(tx, branchId, dto.student_id, dto.group_id, dto.month);
       const payments = await tx.payment.findMany({ where: { charge_id: charge.id } });
-      const debt = Number(charge.price) - Number(charge.discount_amount) - this.paidSum(payments);
+      const due = Math.max(0, Number(charge.price) - Number(charge.discount_amount) - Number(charge.credit_amount));
+      const debt = due - this.paidSum(payments);
       if (dto.amount > debt) {
         throw new BadRequestException(`Summa qarzdan katta. Qolgan qarz: ${Math.max(0, debt)}`);
       }
@@ -238,6 +324,12 @@ export class FinanceService {
         );
       }
       await tx.studentCharge.update({ where: { id: c.id }, data: d });
+    }
+    // Chegirma o'zgarsa, keyingi oyga o'tgan sababli darslar puli ham o'zgaradi
+    const branchId = currentBranchId();
+    for (const c of charges) {
+      const [y, m] = c.month.split("-").map(Number);
+      await this.refreshCredit(tx, branchId, studentId, groupId, monthOf(new Date(Date.UTC(y, m, 15))));
     }
   }
 
@@ -504,6 +596,7 @@ export class FinanceService {
         data: { branch_id: branchId, group_id: dto.group_id, date, reason: dto.reason.trim(), created_by: actor.id },
       });
       await this.audit(tx, branchId, actor, "lesson.cancel", "LessonCancel", row.id, null, row);
+      await this.refreshGroupCredits(tx, branchId, dto.group_id, dto.date);
       return { success: true, message: "Dars bekor qilindi", data: { ...row, date: dto.date } };
     });
   }
@@ -515,8 +608,19 @@ export class FinanceService {
       if (!row) throw new NotFoundException("Bekor qilingan dars topilmadi");
       await tx.lessonCancel.delete({ where: { id } });
       await this.audit(tx, branchId, actor, "lesson.uncancel", "LessonCancel", id, row, null);
+      await this.refreshGroupCredits(tx, branchId, row.group_id, toIso(row.date));
       return { success: true, message: "Dars qayta tiklandi" };
     });
+  }
+
+  /** Dars kunlari soni o'zgarganda (bekor/tiklash) keyingi oy hisoblaridagi sababli pulni yangilaydi */
+  private async refreshGroupCredits(tx: Tx, branchId: number, groupId: number, dateIso: string) {
+    const [y, m] = dateIso.split("-").map(Number);
+    const next = monthOf(new Date(Date.UTC(y, m, 15)));
+    const charges = await tx.studentCharge.findMany({
+      where: { group_id: groupId, month: next }, select: { student_id: true },
+    });
+    for (const c of charges) await this.refreshCredit(tx, branchId, c.student_id, groupId, next);
   }
 
   // ───────── Sababli yo'qlama ─────────
@@ -541,6 +645,9 @@ export class FinanceService {
 
       const updated = await tx.attendance.update({ where: { id: att.id }, data: { excused: dto.excused } });
       await this.audit(tx, branchId, actor, "attendance.excused", "Attendance", att.id, att, updated);
+      // Sababli darslar puli keyingi oy to'lovidan ayriladi
+      const [y, m] = dto.date.split("-").map(Number);
+      await this.refreshCredit(tx, branchId, dto.student_id, dto.group_id, monthOf(new Date(Date.UTC(y, m, 15))));
       return { success: true, message: dto.excused ? "Sababli deb belgilandi" : "Sababsiz deb belgilandi" };
     });
   }

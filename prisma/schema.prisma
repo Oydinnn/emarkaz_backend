@@ -514,6 +514,8 @@ model StudentCharge {
   price                   Decimal  @db.Decimal(14, 2)
   discount_amount         Decimal  @default(0) @db.Decimal(14, 2)
   discount_affects_salary Boolean  @default(true)
+  /// O'tgan oydagi sababli darslar puli (shu oy to'lovidan ayriladi). Faqat oylik kurslar
+  credit_amount           Decimal  @default(0) @db.Decimal(14, 2)
   created_at              DateTime @default(now())
 
   student      Student       @relation(fields: [student_id], references: [id])
