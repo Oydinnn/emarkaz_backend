@@ -1,7 +1,7 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreateCourseDto } from './dto/create.dto';
 import { UpdateCourseDto } from './dto/update.dto '; //
-import { Status } from '@prisma/client';
+import { BillingType, Status } from '@prisma/client';
 import { PrismaService } from 'src/core/database/prisma.service';
 import { currentBranchId } from 'src/common/tenant/tenant.context';
 
@@ -20,6 +20,15 @@ export class CoursesService {
         };
     }
 
+    /** Turi va paket darslar sonini tekshiradi; oylik kursda package_lessons null bo'ladi */
+    private billingFields(type: BillingType, lessons: number | null | undefined) {
+        if (type === BillingType.PACKAGE) {
+            if (!lessons) throw new BadRequestException("Paket kurs uchun paketdagi darslar sonini kiriting");
+            return { billing_type: type, package_lessons: lessons };
+        }
+        return { billing_type: type, package_lessons: null };
+    }
+
     async createCourse(payload: CreateCourseDto) {
         const existCourse = await this.prisma.course.findFirst({
             where: { name: payload.name }
@@ -36,6 +45,7 @@ export class CoursesService {
                 price: payload.price,
                 duration_month: payload.duration_month,
                 duration_hours: payload.duration_hours,
+                ...this.billingFields(payload.billing_type ?? BillingType.MONTHLY, payload.package_lessons),
                 branch_id: currentBranchId(),
                 // status подставится автоматически из @default(active) в схеме
             }
@@ -72,7 +82,24 @@ export class CoursesService {
             }
         }
 
-        // 3. Обновляем данные
+        // 3. To'lov turi: hisoblari bor kursda turi va paket darslar sonini o'zgartirib bo'lmaydi
+        const billing = this.billingFields(
+            payload.billing_type ?? existingCourse.billing_type,
+            payload.package_lessons !== undefined ? payload.package_lessons : existingCourse.package_lessons,
+        );
+        const billingChanged =
+            billing.billing_type !== existingCourse.billing_type ||
+            billing.package_lessons !== existingCourse.package_lessons;
+        if (billingChanged) {
+            const used = await this.prisma.studentCharge.count({ where: { group: { course_id: id } } });
+            if (used > 0) {
+                throw new ConflictException(
+                    "Bu kurs guruhlarida to'lov hisoblari bor, to'lov turini va paket darslar sonini o'zgartirib bo'lmaydi",
+                );
+            }
+        }
+
+        // 4. Обновляем данные
         await this.prisma.course.update({
             where: { id },
             data: {
@@ -80,7 +107,8 @@ export class CoursesService {
                 description: payload?.description,
                 price: payload?.price,
                 duration_hours: payload?.duration_hours,
-                duration_month: payload?.duration_month
+                duration_month: payload?.duration_month,
+                ...billing,
             }
         });
 
