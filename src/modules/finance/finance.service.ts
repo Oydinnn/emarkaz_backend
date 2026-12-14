@@ -5,7 +5,7 @@ import { Prisma, Role } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
-import { discountAmount, earned } from "./finance.calc";
+import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
 import {
   ApprovePayrollDto, CreateDiscountDto, CreatePaymentDto, SetRateDto,
 } from "./dto/finance.dto";
@@ -15,6 +15,8 @@ type Tx = Prisma.TransactionClient;
 
 const monthOf = (d: Date) => tashkentDateKey(d).slice(0, 7);
 const currentMonth = () => monthOf(new Date());
+/** @db.Date ustunini "YYYY-MM-DD" ga (UTC yarim tun, kun siljimaydi) */
+const toIso = (d: Date) => d.toISOString().slice(0, 10);
 const activeDiscountWhere = (month: string) => ({
   cancelled_at: null,
   from_month: { lte: month },
@@ -387,28 +389,66 @@ export class FinanceService {
       include: {
         payments: true,
         student: { select: { full_name: true } },
-        group: { select: { name: true } },
+        group: { select: { name: true, week_day: true, start_date: true } },
       },
       orderBy: [{ month: "asc" }, { group_id: "asc" }, { id: "asc" }],
     });
+
+    const attendedMap = await this.attendedCounts(tx, charges);
 
     const items = charges.map((c) => {
       const current = rateByGroup.get(c.group_id);
       // Eski qator o'sha paytdagi stavkada qoladi
       const rate = frozen.get(c.id) ?? { type: current!.type, value: Number(current!.value) };
       const paid = this.paidSum(c.payments);
-      const total = earned(rate.type, rate.value, {
-        price: Number(c.price), discount: Number(c.discount_amount),
-        affectsSalary: c.discount_affects_salary, paid,
-      });
+      const planned = plannedLessonCount(c.month, c.group.week_day, toIso(c.group.start_date));
+      const attended = attendedMap.get(`${c.student_id}:${c.group_id}:${c.month}`) ?? 0;
+      const total = earned(
+        rate.type, rate.value,
+        { price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary },
+        { attended, planned },
+      );
       return {
         charge_id: c.id, month: c.month, group_id: c.group_id, group: c.group.name,
-        student: c.student.full_name, paid, rate_type: rate.type, rate_value: rate.value,
+        student: c.student.full_name, paid, attended, planned,
+        rate_type: rate.type, rate_value: rate.value,
         amount: total - (already.get(c.id) ?? 0),
       };
     }).filter((i) => i.month === month || i.amount !== 0 || !already.has(i.charge_id));
 
     return { items, total: items.reduce((s, i) => s + i.amount, 0) };
+  }
+
+  /**
+   * Har bir hisob (talaba+guruh+oy) uchun talaba kelgan darslar soni.
+   * Yo'qlama kiritilmagan dars kelmagan hisoblanadi. Kalit: "student:group:YYYY-MM".
+   */
+  private async attendedCounts(
+    tx: Tx, charges: { student_id: number; group_id: number; month: string }[],
+  ) {
+    const result = new Map<string, number>();
+    if (!charges.length) return result;
+    const months = charges.map((c) => c.month).sort();
+    const rows = await tx.attendance.findMany({
+      where: {
+        isPresent: true,
+        student_id: { in: [...new Set(charges.map((c) => c.student_id))] },
+        lesson: {
+          status: "active",
+          group_id: { in: [...new Set(charges.map((c) => c.group_id))] },
+          lesson_date: {
+            gte: new Date(`${monthBounds(months[0]).first}T00:00:00.000Z`),
+            lte: new Date(`${monthBounds(months[months.length - 1]).last}T00:00:00.000Z`),
+          },
+        },
+      },
+      select: { student_id: true, lesson: { select: { group_id: true, lesson_date: true } } },
+    });
+    for (const r of rows) {
+      const key = `${r.student_id}:${r.lesson.group_id}:${toIso(r.lesson.lesson_date).slice(0, 7)}`;
+      result.set(key, (result.get(key) ?? 0) + 1);
+    }
+    return result;
   }
 
   /** Stavkasi bor guruhlarda shu oyning hali yaratilmagan hisoblarini yaratadi */
@@ -425,10 +465,26 @@ export class FinanceService {
       const members = await tx.studentGroup.findMany({
         where: { group_id: group.id, status: "active", students: { status: "active", branch_id: branchId } },
       });
-      for (const m of members) {
-        if (monthOf(m.created_at) <= month) {
-          await this.ensureCharge(tx, branchId, m.student_id, group.id, month);
-        }
+      const ids = new Set(members.filter((m) => monthOf(m.created_at) <= month).map((m) => m.student_id));
+
+      // Shu oyda darsga kelgan, lekin hozir guruhdan chiqqan talabalar ham hisoblanadi
+      const b = monthBounds(month);
+      const present = await tx.attendance.findMany({
+        where: {
+          isPresent: true,
+          lesson: {
+            group_id: group.id, status: "active",
+            lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
+          },
+          students: { branch_id: branchId, studentGroups: { some: { group_id: group.id } } },
+        },
+        select: { student_id: true },
+        distinct: ["student_id"],
+      });
+      for (const p of present) ids.add(p.student_id);
+
+      for (const studentId of ids) {
+        await this.ensureCharge(tx, branchId, studentId, group.id, month);
       }
     }
   }
