@@ -141,6 +141,7 @@ model Student {
   created_by_user_id Int?
   charges            StudentCharge[]
   discounts          Discount[]
+  attendanceComments AttendanceComment[]
 }
 
 model Teacher {
@@ -236,6 +237,7 @@ model Group {
   homeworkResults HomeworkResult[]
   lessonPlans LessonPlan[]
   lessonCancels LessonCancel[]
+  attendanceComments AttendanceComment[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -419,6 +421,26 @@ model LessonCancel {
   group Group @relation(fields: [group_id], references: [id], onDelete: Cascade)
 
   @@unique([group_id, date])
+  @@index([branch_id])
+}
+
+/// Kelmagan talaba katagiga izoh (Excel kommentariyasi kabi). O'zgartirilmaydi, o'chirilmaydi
+model AttendanceComment {
+  id          Int      @id @default(autoincrement())
+  branch_id   Int
+  group_id    Int
+  student_id  Int
+  date        DateTime @db.Date
+  author_id   Int
+  author_role Role
+  author_name String
+  text        String
+  created_at  DateTime @default(now())
+
+  group   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
+
+  @@index([group_id, date])
   @@index([branch_id])
 }
 

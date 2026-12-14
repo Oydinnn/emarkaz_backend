@@ -8,6 +8,8 @@ import { Role, Status } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateAttendanceDto } from "./dto/create.dto";
 import { assertWithinLessonTime } from "src/common/utils/lesson-time";
+import { CreateAttendanceCommentDto } from "./dto/comment.dto";
+import { currentBranchId } from "src/common/tenant/tenant.context";
 
 @Injectable()
 export class AttendanceService {
@@ -19,6 +21,74 @@ export class AttendanceService {
     return {
       success: true,
       data: attendances,
+    };
+  }
+
+  /** Kelmagan talaba katagiga izoh. Kim va qachon yozgani saqlanadi, keyin o'zgartirilmaydi. */
+  async addComment(
+    payload: CreateAttendanceCommentDto,
+    currentUser: { id: number; role: Role },
+  ) {
+    const group = await this.prisma.group.findFirst({
+      where: { id: payload.group_id },
+      select: { id: true, groupTeachers: { select: { teacher_id: true } } },
+    });
+    if (!group) throw new NotFoundException("Guruh topilmadi");
+
+    if (
+      currentUser.role === Role.TEACHER &&
+      !group.groupTeachers.some((t) => t.teacher_id === currentUser.id)
+    ) {
+      throw new ForbiddenException("Siz bu guruhning ustozi emassiz");
+    }
+
+    const date = new Date(`${payload.date}T00:00:00.000Z`);
+    const lesson = await this.prisma.lesson.findFirst({
+      where: { group_id: payload.group_id, lesson_date: date },
+      select: { id: true },
+    });
+    const att = lesson
+      ? await this.prisma.attendance.findFirst({
+          where: { lesson_id: lesson.id, student_id: payload.student_id },
+          select: { isPresent: true },
+        })
+      : null;
+    if (!att || att.isPresent) {
+      throw new BadRequestException("Izohni faqat darsga kelmagan talabaga yozish mumkin");
+    }
+
+    let author_name = "";
+    if (currentUser.role === Role.TEACHER) {
+      const t = await this.prisma.teacher.findFirst({
+        where: { id: currentUser.id },
+        select: { full_name: true },
+      });
+      author_name = t?.full_name ?? "Ustoz";
+    } else {
+      const u = await this.prisma.$raw().user.findUnique({
+        where: { id: currentUser.id },
+        select: { first_name: true, last_name: true },
+      });
+      author_name = u ? `${u.first_name} ${u.last_name}`.trim() : "Admin";
+    }
+
+    const comment = await this.prisma.attendanceComment.create({
+      data: {
+        branch_id: currentBranchId(),
+        group_id: payload.group_id,
+        student_id: payload.student_id,
+        date,
+        author_id: currentUser.id,
+        author_role: currentUser.role,
+        author_name,
+        text: payload.text.trim(),
+      },
+    });
+
+    return {
+      success: true,
+      message: "Izoh saqlandi",
+      data: { ...comment, date: payload.date },
     };
   }
 

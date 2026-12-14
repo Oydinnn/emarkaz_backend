@@ -939,6 +939,29 @@ export class GroupsService {
       },
       select: { id: true, date: true, reason: true },
     });
+    // Kelmagan talabalarga yozilgan izohlar (eng eskisi birinchi)
+    const commentRows = await this.prisma.attendanceComment.findMany({
+      where: {
+        group_id: groupId,
+        date: {
+          gte: new Date(`${monthKey}-01T00:00:00.000Z`),
+          lt: new Date(Date.UTC(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)), 1)),
+        },
+      },
+      orderBy: { id: "asc" },
+      select: { id: true, student_id: true, date: true, author_name: true, author_role: true, text: true, created_at: true },
+    });
+    type JournalComment = { id: number; author_name: string; author_role: string; text: string; created_at: Date };
+    const commentsRec = new Map<number, Record<string, JournalComment[]>>();
+    for (const c of commentRows) {
+      const date = c.date.toISOString().slice(0, 10);
+      if (!commentsRec.has(c.student_id)) commentsRec.set(c.student_id, {});
+      const rec = commentsRec.get(c.student_id)!;
+      (rec[date] ??= []).push({
+        id: c.id, author_name: c.author_name, author_role: c.author_role, text: c.text, created_at: c.created_at,
+      });
+    }
+
     const cancelByDate = new Map<string, { id: number; reason: string }>();
     for (const c of cancelRows) {
       cancelByDate.set(c.date.toISOString().slice(0, 10), { id: c.id, reason: c.reason });
@@ -1017,6 +1040,7 @@ export class GroupsService {
             full_name: s.full_name,
             records: monthRecords,
             excused: monthExcused,
+            comments: commentsRec.get(s.id) ?? {},
             month: stat(rec, monthKey),
             course: stat(rec),
           };
