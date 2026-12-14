@@ -55,15 +55,17 @@ export function monthBounds(month: string) {
 
 /**
  * Shu oyda guruh jadvali (week_day) bo'yicha nechta dars kuni bor.
- * Guruh boshlanish sanasidan oldingi kunlar sanalmaydi (lesson-plan bilan bir xil qoida).
+ * Guruh boshlanish sanasidan oldingi kunlar va bekor qilingan kunlar sanalmaydi.
  */
-export function plannedLessonCount(month: string, weekDays: string[], startIso: string): number {
+export function plannedLessonCount(
+  month: string, weekDays: string[], startIso: string, cancelled: Set<string> = new Set(),
+): number {
   const b = monthBounds(month);
   let count = 0;
   for (let d = 1; d <= b.days; d++) {
     const iso = `${month}-${String(d).padStart(2, "0")}`;
     const weekday = WEEKDAYS[new Date(`${iso}T00:00:00.000Z`).getUTCDay()];
-    if (weekDays.includes(weekday) && iso >= startIso) count++;
+    if (weekDays.includes(weekday) && iso >= startIso && !cancelled.has(iso)) count++;
   }
   return count;
 }

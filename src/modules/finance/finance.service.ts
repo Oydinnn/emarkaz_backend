@@ -7,7 +7,7 @@ import { currentBranchId } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
 import {
-  ApprovePayrollDto, CreateDiscountDto, CreatePaymentDto, SetRateDto,
+  ApprovePayrollDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto, SetExcusedDto, SetRateDto,
 } from "./dto/finance.dto";
 
 type Actor = { id: number; role: string };
@@ -395,13 +395,16 @@ export class FinanceService {
     });
 
     const attendedMap = await this.attendedCounts(tx, charges);
+    const cancelledMap = await this.cancelledDays(tx, charges);
 
     const items = charges.map((c) => {
       const current = rateByGroup.get(c.group_id);
       // Eski qator o'sha paytdagi stavkada qoladi
       const rate = frozen.get(c.id) ?? { type: current!.type, value: Number(current!.value) };
       const paid = this.paidSum(c.payments);
-      const planned = plannedLessonCount(c.month, c.group.week_day, toIso(c.group.start_date));
+      const planned = plannedLessonCount(
+        c.month, c.group.week_day, toIso(c.group.start_date), cancelledMap.get(c.group_id),
+      );
       const attended = attendedMap.get(`${c.student_id}:${c.group_id}:${c.month}`) ?? 0;
       const total = earned(
         rate.type, rate.value,
@@ -449,6 +452,97 @@ export class FinanceService {
       result.set(key, (result.get(key) ?? 0) + 1);
     }
     return result;
+  }
+
+  /** Guruh bo'yicha bekor qilingan kunlar ("YYYY-MM-DD") */
+  private async cancelledDays(tx: Tx, charges: { group_id: number }[]) {
+    const result = new Map<number, Set<string>>();
+    if (!charges.length) return result;
+    const rows = await tx.lessonCancel.findMany({
+      where: { group_id: { in: [...new Set(charges.map((c) => c.group_id))] } },
+      select: { group_id: true, date: true },
+    });
+    for (const r of rows) {
+      if (!result.has(r.group_id)) result.set(r.group_id, new Set());
+      result.get(r.group_id)!.add(toIso(r.date));
+    }
+    return result;
+  }
+
+  // ───────── Bekor qilingan darslar ─────────
+  async getLessonCancels(groupId: number, month: string) {
+    const b = monthBounds(month);
+    const rows = await this.prisma.lessonCancel.findMany({
+      where: {
+        group_id: groupId,
+        date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
+      },
+      orderBy: { date: "asc" },
+    });
+    return { success: true, data: rows.map((r) => ({ ...r, date: toIso(r.date) })) };
+  }
+
+  async createLessonCancel(dto: CreateLessonCancelDto, actor: Actor) {
+    const branchId = currentBranchId();
+    const date = new Date(`${dto.date}T00:00:00.000Z`);
+    if (Number.isNaN(date.getTime()) || toIso(date) !== dto.date) {
+      throw new BadRequestException("Bunday sana yo'q");
+    }
+    return this.transaction(branchId, async (tx) => {
+      await this.loadGroup(tx, branchId, dto.group_id);
+
+      const held = await tx.lesson.findFirst({
+        where: { group_id: dto.group_id, lesson_date: date, attendances: { some: {} } },
+        select: { id: true },
+      });
+      if (held) throw new ConflictException("Bu kuni dars o'tilgan va yo'qlama qilingan, bekor qilib bo'lmaydi");
+
+      const exists = await tx.lessonCancel.findFirst({ where: { group_id: dto.group_id, date } });
+      if (exists) throw new ConflictException("Bu kun allaqachon bekor qilingan");
+
+      const row = await tx.lessonCancel.create({
+        data: { branch_id: branchId, group_id: dto.group_id, date, reason: dto.reason.trim(), created_by: actor.id },
+      });
+      await this.audit(tx, branchId, actor, "lesson.cancel", "LessonCancel", row.id, null, row);
+      return { success: true, message: "Dars bekor qilindi", data: { ...row, date: dto.date } };
+    });
+  }
+
+  async deleteLessonCancel(id: number, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const row = await tx.lessonCancel.findFirst({ where: { id, branch_id: branchId } });
+      if (!row) throw new NotFoundException("Bekor qilingan dars topilmadi");
+      await tx.lessonCancel.delete({ where: { id } });
+      await this.audit(tx, branchId, actor, "lesson.uncancel", "LessonCancel", id, row, null);
+      return { success: true, message: "Dars qayta tiklandi" };
+    });
+  }
+
+  // ───────── Sababli yo'qlama ─────────
+  async setExcused(dto: SetExcusedDto, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      await this.loadGroup(tx, branchId, dto.group_id);
+      const lesson = await tx.lesson.findFirst({
+        where: { group_id: dto.group_id, lesson_date: new Date(`${dto.date}T00:00:00.000Z`) },
+        select: { id: true },
+      });
+      if (!lesson) throw new NotFoundException("Bu kuni dars topilmadi");
+
+      const att = await tx.attendance.findFirst({
+        where: { lesson_id: lesson.id, student_id: dto.student_id },
+      });
+      if (!att) throw new NotFoundException("Bu talaba uchun yo'qlama kiritilmagan");
+      if (att.isPresent) throw new BadRequestException("Talaba darsga kelgan, sababli qilib bo'lmaydi");
+      if (att.excused === dto.excused) {
+        return { success: true, message: dto.excused ? "Allaqachon sababli" : "Allaqachon sababsiz" };
+      }
+
+      const updated = await tx.attendance.update({ where: { id: att.id }, data: { excused: dto.excused } });
+      await this.audit(tx, branchId, actor, "attendance.excused", "Attendance", att.id, att, updated);
+      return { success: true, message: dto.excused ? "Sababli deb belgilandi" : "Sababsiz deb belgilandi" };
+    });
   }
 
   /** Stavkasi bor guruhlarda shu oyning hali yaratilmagan hisoblarini yaratadi */

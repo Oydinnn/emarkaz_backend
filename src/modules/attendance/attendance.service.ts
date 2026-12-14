@@ -30,6 +30,8 @@ export class AttendanceService {
       where: { id: payload.lesson_id },
       select: {
         created_at: true,
+        group_id: true,
+        lesson_date: true,
         groups: {
           select: {
             start_time: true,
@@ -49,6 +51,14 @@ export class AttendanceService {
 
     if (!lesson) {
       throw new NotFoundException("Lesson not found");
+    }
+
+    const cancelled = await this.prisma.lessonCancel.findFirst({
+      where: { group_id: lesson.group_id, date: lesson.lesson_date },
+      select: { reason: true },
+    });
+    if (cancelled) {
+      throw new BadRequestException(`Bu kun dars bekor qilingan: ${cancelled.reason}`);
     }
 
     if (!lesson.groups.studentGroups.length) {
@@ -77,7 +87,8 @@ export class AttendanceService {
     // Yozuv bor bo'lsa yangilanadi, bo'lmasa yaratiladi
     const { count } = await this.prisma.attendance.updateMany({
       where: { lesson_id: payload.lesson_id, student_id: payload.student_id },
-      data: { isPresent: payload.isPresent, ...author },
+      // Kelgan deb belgilansa "sababli" belgisi olib tashlanadi
+      data: { isPresent: payload.isPresent, ...(payload.isPresent ? { excused: false } : {}), ...author },
     });
 
     if (!count) {

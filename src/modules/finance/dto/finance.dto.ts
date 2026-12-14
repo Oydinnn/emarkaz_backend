@@ -94,6 +94,41 @@ export class SetRateDto {
   value: number;
 }
 
+const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const DATE_MSG = { message: "Sana YYYY-MM-DD formatida bo'lishi kerak" };
+
+export class LessonCancelQueryDto extends MonthQueryDto {
+  @ApiProperty()
+  @Type(() => Number)
+  @IsInt()
+  group_id: number;
+}
+
+export class CreateLessonCancelDto {
+  @ApiProperty() @IsInt() group_id: number;
+
+  @ApiProperty({ example: "2026-12-31" })
+  @Matches(DATE, DATE_MSG)
+  date: string;
+
+  @ApiProperty({ example: "Yangi yil bayrami" })
+  @IsString() @IsNotEmpty() @MaxLength(200)
+  reason: string;
+}
+
+export class SetExcusedDto {
+  @ApiProperty() @IsInt() group_id: number;
+  @ApiProperty() @IsInt() student_id: number;
+
+  @ApiProperty({ example: "2026-12-09" })
+  @Matches(DATE, DATE_MSG)
+  date: string;
+
+  @ApiProperty({ description: "true: sababli (paketdan dars ayrilmaydi)" })
+  @IsBoolean()
+  excused: boolean;
+}
+
 export class ApprovePayrollDto extends MonthQueryDto {
   @ApiProperty() @IsInt() teacher_id: number;
 }

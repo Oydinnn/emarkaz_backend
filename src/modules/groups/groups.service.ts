@@ -902,7 +902,11 @@ export class GroupsService {
 
     // Yo'qlama: talaba -> { sana: keldi/kelmadi }. Bir xil sana uchun oxirgi yozuv (katta id) hisobga olinadi
     const records = new Map<number, Record<string, boolean>>();
-    for (const s of students) records.set(s.id, {});
+    const excusedRec = new Map<number, Record<string, boolean>>();
+    for (const s of students) {
+      records.set(s.id, {});
+      excusedRec.set(s.id, {});
+    }
 
     const lessonIds = lessons.map((l) => l.id);
     const studentIds = students.map((s) => s.id);
@@ -912,13 +916,32 @@ export class GroupsService {
           lesson_id: { in: lessonIds },
           student_id: { in: studentIds },
         },
-        select: { lesson_id: true, student_id: true, isPresent: true },
+        select: { lesson_id: true, student_id: true, isPresent: true, excused: true },
         orderBy: { id: "asc" },
       });
       for (const a of attendances) {
         const date = lessonDate.get(a.lesson_id);
-        if (date) records.get(a.student_id)![date] = a.isPresent;
+        if (!date) continue;
+        records.get(a.student_id)![date] = a.isPresent;
+        if (!a.isPresent && a.excused) excusedRec.get(a.student_id)![date] = true;
+        else delete excusedRec.get(a.student_id)![date];
       }
+    }
+
+    // Asosiy admin bekor qilgan kunlar (bayram va h.k.)
+    const cancelRows = await this.prisma.lessonCancel.findMany({
+      where: {
+        group_id: groupId,
+        date: {
+          gte: new Date(`${monthKey}-01T00:00:00.000Z`),
+          lt: new Date(Date.UTC(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)), 1)),
+        },
+      },
+      select: { id: true, date: true, reason: true },
+    });
+    const cancelByDate = new Map<string, { id: number; reason: string }>();
+    for (const c of cancelRows) {
+      cancelByDate.set(c.date.toISOString().slice(0, 10), { id: c.id, reason: c.reason });
     }
 
     // Kunlar: guruhning dars kunlari (start_date dan boshlab) + dars o'tilgan boshqa kunlar
@@ -930,8 +953,10 @@ export class GroupsService {
 
     const days: {
       date: string;
-      status: "held" | "today" | "missed" | "upcoming";
+      status: "held" | "today" | "missed" | "upcoming" | "cancelled";
       topic?: string;
+      cancel_id?: number;
+      reason?: string;
     }[] = [];
 
     for (let d = 1; d <= daysInMonth; d++) {
@@ -939,9 +964,12 @@ export class GroupsService {
       const weekDay = WEEK_DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
       const lesson = lessonByDate.get(date);
       const isScheduled = scheduled.has(weekDay) && date >= startKey;
-      if (!isScheduled && !lesson) continue;
+      const cancel = cancelByDate.get(date);
+      if (!isScheduled && !lesson && !cancel) continue;
 
-      if (lesson) days.push({ date, status: "held", topic: lesson.topic });
+      if (cancel && !lesson) {
+        days.push({ date, status: "cancelled", cancel_id: cancel.id, reason: cancel.reason });
+      } else if (lesson) days.push({ date, status: "held", topic: lesson.topic });
       else if (date === todayKey) days.push({ date, status: "today" });
       else if (date < todayKey) days.push({ date, status: "missed" });
       else days.push({ date, status: "upcoming" });
@@ -978,13 +1006,17 @@ export class GroupsService {
         students: students.map((s) => {
           const rec = records.get(s.id)!;
           const monthRecords: Record<string, boolean> = {};
+          const monthExcused: Record<string, boolean> = {};
+          const exc = excusedRec.get(s.id)!;
           for (const day of days) {
             if (day.date in rec) monthRecords[day.date] = rec[day.date];
+            if (exc[day.date]) monthExcused[day.date] = true;
           }
           return {
             id: s.id,
             full_name: s.full_name,
             records: monthRecords,
+            excused: monthExcused,
             month: stat(rec, monthKey),
             course: stat(rec),
           };

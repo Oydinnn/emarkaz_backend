@@ -271,6 +271,15 @@ export class LessonsService {
     const startOfDay = new Date(`${dateKey}T00:00:00.000+05:00`);
     const lessonDate = lessonDateValue(dateKey);
 
+    // Asosiy admin bekor qilgan kunda dars va yo'qlama bo'lmaydi
+    const cancelled = await this.prisma.lessonCancel.findFirst({
+      where: { group_id: groupId, date: lessonDate },
+      select: { reason: true },
+    });
+    if (cancelled) {
+      throw new BadRequestException(`Bugun dars bekor qilingan: ${cancelled.reason}`);
+    }
+
     const author = {
       teacher_id: isTeacher ? currentUser.id : null,
       user_id: isTeacher ? null : currentUser.id,

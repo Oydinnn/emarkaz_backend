@@ -9,8 +9,8 @@ import { BranchOwnerGuard } from "src/common/guards/branch-owner.guard";
 import { Roles } from "src/common/decorators/role";
 import { FinanceService } from "./finance.service";
 import {
-  ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreatePaymentDto,
-  MonthQueryDto, SetRateDto,
+  ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto,
+  LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto,
 } from "./dto/finance.dto";
 
 /** Standart: ADMIN va SUPERADMIN. "Owner" belgili amallar faqat asosiy admin uchun. */
@@ -58,6 +58,31 @@ export class FinanceController {
   @Patch("discounts/:id/cancel")
   cancelDiscount(@Param("id", ParseIntPipe) id: number, @Req() req) {
     return this.service.cancelDiscount(id, req.user);
+  }
+
+  // ───────── Bekor qilingan darslar va sababli yo'qlama ─────────
+  @Roles(Role.ADMIN, Role.SUPERADMIN, Role.TEACHER)
+  @Get("lesson-cancels")
+  getLessonCancels(@Query() q: LessonCancelQueryDto) {
+    return this.service.getLessonCancels(q.group_id, q.month);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Post("lesson-cancels")
+  createLessonCancel(@Body() dto: CreateLessonCancelDto, @Req() req) {
+    return this.service.createLessonCancel(dto, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Delete("lesson-cancels/:id")
+  deleteLessonCancel(@Param("id", ParseIntPipe) id: number, @Req() req) {
+    return this.service.deleteLessonCancel(id, req.user);
+  }
+
+  @UseGuards(BranchOwnerGuard)
+  @Patch("attendance/excused")
+  setExcused(@Body() dto: SetExcusedDto, @Req() req) {
+    return this.service.setExcused(dto, req.user);
   }
 
   @UseGuards(BranchOwnerGuard)
