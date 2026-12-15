@@ -1007,12 +1007,16 @@ export class GroupsService {
         select: { id: true, topic: true, created_at: true },
         orderBy: { id: "asc" },
       }),
+      // Arxivdagilar ham olinadi: faqat shu oyda belgisi bo'lsa ko'rsatiladi (pastda)
       this.prisma.studentGroup.findMany({
-        where: { group_id: groupId, status: Status.active },
-        select: { students: { select: { id: true, full_name: true } } },
+        where: { group_id: groupId, status: { in: [Status.active, Status.inactive] } },
+        select: { status: true, students: { select: { id: true, full_name: true } } },
       }),
     ]);
 
+    const archivedIds = new Set(
+      studentGroups.filter((sg) => sg.status === Status.inactive).map((sg) => sg.students.id),
+    );
     const students = studentGroups
       .map((sg) => sg.students)
       .sort((a, b) => a.full_name.localeCompare(b.full_name));
@@ -1158,6 +1162,7 @@ export class GroupsService {
         days,
         students: students.map((s) => {
           const rec = records.get(s.id)!;
+          const archived = archivedIds.has(s.id);
           const monthRecords: Record<string, boolean> = {};
           const monthExcused: Record<string, boolean> = {};
           const exc = excusedRec.get(s.id)!;
@@ -1171,6 +1176,7 @@ export class GroupsService {
           return {
             id: s.id,
             full_name: s.full_name,
+            archived,
             records: monthRecords,
             excused: monthExcused,
             trial: monthTrial,
@@ -1178,7 +1184,9 @@ export class GroupsService {
             month: stat(rec, monthKey),
             course: stat(rec),
           };
-        }),
+        })
+          // Arxivdagi talaba: faqat shu oyda belgisi bo'lsa
+          .filter((s) => !s.archived || Object.keys(s.records).length > 0),
       },
     };
   }

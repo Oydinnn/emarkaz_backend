@@ -264,6 +264,17 @@ export class StudentsController {
     })
     @UseGuards(AuthGuard, RolesGuard)
     @Roles(Role.STUDENT)
+    @Get("my/profile")
+    getMyProfile(@Req() req: Request) {
+        // Talaba faqat o'z profilini ko'radi (guruhlar, davomat, ota-ona)
+        return this.studentService.getStudentProfile(req['user'].id)
+    }
+
+    @ApiOperation({
+        summary: `${Role.STUDENT}`,
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.STUDENT)
     @Get("my/groups")
     getMyGroups(@Req() req:  Request){
         return this.studentService.getMyGroups(req['user'])
