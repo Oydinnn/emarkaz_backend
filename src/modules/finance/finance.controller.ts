@@ -10,7 +10,7 @@ import { Roles } from "src/common/decorators/role";
 import { FinanceService } from "./finance.service";
 import {
   ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto,
-  LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto,
+  GroupQueryDto, LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto,
 } from "./dto/finance.dto";
 
 /** Standart: ADMIN va SUPERADMIN. "Owner" belgili amallar faqat asosiy admin uchun. */
@@ -25,6 +25,11 @@ export class FinanceController {
   @Get("access")
   access(@Req() req) {
     return this.service.access(req.user);
+  }
+
+  @Get("packages")
+  getPackages(@Query() q: GroupQueryDto) {
+    return this.service.getPackages(q.group_id);
   }
 
   @Get("charges")

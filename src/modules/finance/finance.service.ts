@@ -17,6 +17,9 @@ const monthOf = (d: Date) => tashkentDateKey(d).slice(0, 7);
 const currentMonth = () => monthOf(new Date());
 /** @db.Date ustunini "YYYY-MM-DD" ga (UTC yarim tun, kun siljimaydi) */
 const toIso = (d: Date) => d.toISOString().slice(0, 10);
+/** Paket kurs hisob kaliti: 1 -> "P0001". Oylik kurs kaliti "YYYY-MM" bilan aralashmaydi. */
+const pkgKey = (n: number) => `P${String(n).padStart(4, "0")}`;
+const isPkgKey = (k: string) => k.startsWith("P");
 const activeDiscountWhere = (month: string) => ({
   cancelled_at: null,
   from_month: { lte: month },
@@ -58,7 +61,7 @@ export class FinanceService {
   private async loadGroup(tx: Tx, branchId: number, groupId: number) {
     const group = await tx.group.findFirst({
       where: { id: groupId, branch_id: branchId },
-      include: { courses: { select: { price: true, billing_type: true } } },
+      include: { courses: { select: { price: true, billing_type: true, package_lessons: true } } },
     });
     if (!group) throw new NotFoundException("Guruh topilmadi");
     return group;
@@ -148,6 +151,9 @@ export class FinanceService {
     }
 
     const group = await this.loadGroup(tx, branchId, groupId);
+    if (group.courses.billing_type === "PACKAGE") {
+      throw new BadRequestException("Bu paket kurs guruhi: hisob paketlar bo'yicha yuritiladi");
+    }
     if (month < monthOf(group.start_date)) {
       throw new BadRequestException("Bu oyda guruh hali boshlanmagan");
     }
@@ -184,10 +190,136 @@ export class FinanceService {
   // ───────── To'lovlar ─────────
 
   /** Guruhning bir oylik to'lov holati: hali to'lamaganlar ham chiqadi */
+  // ───────── Paket kurslar ─────────
+  /**
+   * Talabaning paketdan sarflangan darslari (sana bo'yicha tartiblangan).
+   * Sarflanadi: keldi (✓) va sababsiz kelmadi (✗). Sarflanmaydi: sababli (S), yo'qlama yo'q, bekor qilingan kun.
+   */
+  private async packageLessons(tx: Tx, studentId: number, groupId: number) {
+    const rows = await tx.attendance.findMany({
+      where: {
+        student_id: studentId,
+        lesson: { group_id: groupId, status: "active" },
+        OR: [{ isPresent: true }, { isPresent: false, excused: false }],
+      },
+      select: { isPresent: true, lesson: { select: { id: true, lesson_date: true } } },
+    });
+    return rows
+      .map((r) => ({ date: toIso(r.lesson.lesson_date), lessonId: r.lesson.id, present: r.isPresent }))
+      .sort((a, b) => (a.date === b.date ? a.lessonId - b.lessonId : a.date < b.date ? -1 : 1));
+  }
+
+  /** Nechta dars sarflangan va nechta paket boshlangan (kamida 1) */
+  private async packageUsage(tx: Tx, studentId: number, groupId: number, perPackage: number | null) {
+    const n = perPackage && perPackage > 0 ? perPackage : 1;
+    const lessons = await this.packageLessons(tx, studentId, groupId);
+    return { lessons, used: lessons.length, perPackage: n, started: Math.max(1, Math.ceil(lessons.length / n)) };
+  }
+
+  /** n-paket hisobini topadi, yo'q bo'lsa kurs narxi va chegirma bilan yaratadi */
+  private async ensurePackageCharge(tx: Tx, branchId: number, studentId: number, groupId: number, n: number) {
+    const month = pkgKey(n);
+    const key = { student_id_group_id_month: { student_id: studentId, group_id: groupId, month } };
+    const existing = await tx.studentCharge.findUnique({ where: key });
+    if (existing) {
+      if (existing.branch_id !== branchId) throw new NotFoundException("Guruh topilmadi");
+      return existing;
+    }
+    const group = await this.loadGroup(tx, branchId, groupId);
+    const member = await tx.studentGroup.findFirst({
+      where: { student_id: studentId, group_id: groupId, students: { branch_id: branchId } },
+    });
+    if (!member) throw new BadRequestException("O'quvchi bu guruhda emas");
+    const price = Number(group.courses.price);
+    return tx.studentCharge.create({
+      data: {
+        branch_id: branchId, student_id: studentId, group_id: groupId, month, price,
+        ...(await this.discountFor(tx, studentId, groupId, month, price)),
+      },
+    });
+  }
+
+  /** Paket guruh: har bir talaba bo'yicha paketlar, sarflangan darslar, to'lov va qarz */
+  async getPackages(groupId: number) {
+    const branchId = currentBranchId();
+    const db = this.prisma.$raw();
+    const group = await this.loadGroup(db, branchId, groupId);
+    if (group.courses.billing_type !== "PACKAGE") {
+      throw new BadRequestException("Bu guruh oylik kursda: /finance/charges dan foydalaning");
+    }
+    const price = Number(group.courses.price);
+
+    const charges = await db.studentCharge.findMany({
+      where: { branch_id: branchId, group_id: groupId },
+      include: { payments: { orderBy: { id: "asc" } }, student: { select: { id: true, full_name: true } } },
+      orderBy: { month: "asc" },
+    });
+    const adminIds = [...new Set(charges.flatMap((c) => c.payments.map((p) => p.created_by)))];
+    const admins = await db.user.findMany({
+      where: { id: { in: adminIds } },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    const adminName = new Map(admins.map((a) => [a.id, `${a.first_name} ${a.last_name}`]));
+
+    const members = await db.studentGroup.findMany({
+      where: { group_id: groupId, status: "active", students: { branch_id: branchId, status: "active" } },
+      include: { students: { select: { id: true, full_name: true } } },
+    });
+    const students = new Map<number, { id: number; full_name: string }>();
+    for (const m of members) students.set(m.student_id, m.students);
+    for (const c of charges) students.set(c.student_id, c.student);
+
+    const data: any[] = [];
+    for (const student of students.values()) {
+      const usage = await this.packageUsage(db, student.id, groupId, group.courses.package_lessons);
+      const own = charges.filter((c) => c.student_id === student.id);
+      const maxNo = Math.max(usage.started, ...own.map((c) => Number(c.month.slice(1))));
+
+      const packages: any[] = [];
+      for (let n = 1; n <= maxNo; n++) {
+        const c = own.find((x) => x.month === pkgKey(n));
+        const pPrice = c ? Number(c.price) : price;
+        const discount = c
+          ? Number(c.discount_amount)
+          : (await this.discountFor(db, student.id, groupId, pkgKey(n), pPrice)).discount_amount;
+        const paid = c ? this.paidSum(c.payments) : 0;
+        const due = Math.max(0, pPrice - discount);
+        const from = (n - 1) * usage.perPackage;
+        const inPkg = usage.lessons.slice(from, from + usage.perPackage);
+        packages.push({
+          no: n, key: pkgKey(n), started: n <= usage.started,
+          price: pPrice, discount, due, paid,
+          debt: n <= usage.started ? Math.max(0, due - paid) : 0,
+          overpaid: Math.max(0, paid - due),
+          used: inPkg.length,
+          first_date: inPkg[0]?.date ?? null,
+          last_date: inPkg.length ? inPkg[inPkg.length - 1].date : null,
+          payments: c ? c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })) : [],
+        });
+      }
+      const current = packages[usage.started - 1];
+      data.push({
+        student,
+        per_package: usage.perPackage,
+        used_total: usage.used,
+        current_no: usage.started,
+        current_used: current.used,
+        current_left: usage.perPackage - current.used,
+        debt: packages.reduce((s, p) => s + p.debt, 0),
+        packages,
+      });
+    }
+    data.sort((a, b) => a.student.full_name.localeCompare(b.student.full_name));
+    return { success: true, data };
+  }
+
   async getCharges(groupId: number, month: string) {
     const branchId = currentBranchId();
     const db = this.prisma.$raw();
     const group = await this.loadGroup(db, branchId, groupId);
+    if (group.courses.billing_type === "PACKAGE") {
+      throw new BadRequestException("Bu paket kurs guruhi: /finance/packages dan foydalaning");
+    }
     const price = Number(group.courses.price);
 
     const charges = await db.studentCharge.findMany({
@@ -263,7 +395,20 @@ export class FinanceService {
     }
 
     return this.transaction(branchId, async (tx) => {
-      const charge = await this.ensureCharge(tx, branchId, dto.student_id, dto.group_id, dto.month);
+      const group = await this.loadGroup(tx, branchId, dto.group_id);
+      let charge;
+      if (group.courses.billing_type === "PACKAGE") {
+        if (!isPkgKey(dto.month)) throw new BadRequestException("Paket kurs: to'lov paketga kiritiladi (P0001, P0002 ...)");
+        const n = Number(dto.month.slice(1));
+        const { started } = await this.packageUsage(tx, dto.student_id, dto.group_id, group.courses.package_lessons);
+        if (n < 1 || n > started + 1) {
+          throw new BadRequestException(`To'lovni ${started + 1}-paketgacha kiritish mumkin`);
+        }
+        charge = await this.ensurePackageCharge(tx, branchId, dto.student_id, dto.group_id, n);
+      } else {
+        if (isPkgKey(dto.month)) throw new BadRequestException("Oylik kurs: oy YYYY-MM formatida bo'lishi kerak");
+        charge = await this.ensureCharge(tx, branchId, dto.student_id, dto.group_id, dto.month);
+      }
       const payments = await tx.payment.findMany({ where: { charge_id: charge.id } });
       const due = Math.max(0, Number(charge.price) - Number(charge.discount_amount) - Number(charge.credit_amount));
       const debt = due - this.paidSum(payments);
@@ -328,6 +473,7 @@ export class FinanceService {
     // Chegirma o'zgarsa, keyingi oyga o'tgan sababli darslar puli ham o'zgaradi
     const branchId = currentBranchId();
     for (const c of charges) {
+      if (isPkgKey(c.month)) continue; // paketlarda sababli pul yo'q (dars paketda saqlanadi)
       const [y, m] = c.month.split("-").map(Number);
       await this.refreshCredit(tx, branchId, studentId, groupId, monthOf(new Date(Date.UTC(y, m, 15))));
     }
@@ -341,7 +487,13 @@ export class FinanceService {
     }
 
     return this.transaction(branchId, async (tx) => {
-      await this.loadGroup(tx, branchId, dto.group_id);
+      const group = await this.loadGroup(tx, branchId, dto.group_id);
+      const pkg = group.courses.billing_type === "PACKAGE";
+      if ([dto.from_month, dto.to_month].some((k) => k && isPkgKey(k) !== pkg)) {
+        throw new BadRequestException(
+          pkg ? "Paket kurs: chegirma paket raqamlari bilan beriladi (P0001 ...)" : "Oylik kurs: chegirma oylar bilan beriladi (YYYY-MM)",
+        );
+      }
       const member = await tx.studentGroup.findFirst({
         where: { student_id: dto.student_id, group_id: dto.group_id, students: { branch_id: branchId } },
       });
@@ -659,9 +811,11 @@ export class FinanceService {
         branch_id: branchId, teacher_id: teacherId,
         group: { status: "active", groupTeachers: { some: { teacher_id: teacherId } } },
       },
-      include: { group: true },
+      include: { group: { include: { courses: { select: { billing_type: true } } } } },
     });
     for (const { group } of rates) {
+      // Paket kurslar oyligi alohida hisoblanadi (oylik hisob yaratilmaydi)
+      if (group.courses.billing_type === "PACKAGE") continue;
       if (month < monthOf(group.start_date)) continue;
       const members = await tx.studentGroup.findMany({
         where: { group_id: group.id, status: "active", students: { status: "active", branch_id: branchId } },
