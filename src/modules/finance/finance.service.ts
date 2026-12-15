@@ -267,18 +267,23 @@ export class FinanceService {
     });
     const adminName = new Map(admins.map((a) => [a.id, `${a.first_name} ${a.last_name}`]));
 
+    // Arxivdagilar ham olinadi: qarzi bo'lsa ko'rinadi (pastda filtrlanadi)
     const members = await db.studentGroup.findMany({
-      where: { group_id: groupId, status: "active", students: { branch_id: branchId, status: "active" } },
+      where: { group_id: groupId, status: { in: ["active", "inactive"] }, students: { branch_id: branchId, status: "active" } },
       include: { students: { select: { id: true, full_name: true } } },
     });
     const students = new Map<number, { id: number; full_name: string }>();
     for (const m of members) students.set(m.student_id, m.students);
     for (const c of charges) students.set(c.student_id, c.student);
+    const archived = await this.archivedIds(db, groupId);
 
     const data: any[] = [];
     for (const student of students.values()) {
       const usage = await this.packageUsage(db, student.id, groupId, group.courses.package_lessons);
       const own = charges.filter((c) => c.student_id === student.id);
+      // Arxivdagi talaba: dars sarflamagan va to'lamagan bo'lsa (masalan, faqat probniy) ko'rsatilmaydi
+      const isArchived = archived.has(student.id);
+      if (isArchived && usage.used === 0 && own.every((c) => this.paidSum(c.payments) === 0)) continue;
       // Kamida 1-paket ko'rsatiladi (boshlanmagan bo'lsa ham: oldindan to'lov uchun)
       const maxNo = Math.max(1, usage.started, ...own.map((c) => Number(c.month.slice(1))));
 
@@ -308,6 +313,7 @@ export class FinanceService {
       const current = packages[currentNo - 1];
       data.push({
         student,
+        archived: isArchived,
         per_package: usage.perPackage,
         used_total: usage.used,
         current_no: currentNo,
@@ -365,9 +371,10 @@ export class FinanceService {
     }
 
     if (month >= monthOf(group.start_date)) {
+      // Arxivdagilar ham olinadi: shu oyda darsga kelgan bo'lsa ko'rinadi (pastda filtrlanadi)
       const members = await db.studentGroup.findMany({
         where: {
-          group_id: groupId, status: "active",
+          group_id: groupId, status: { in: ["active", "inactive"] },
           students: { branch_id: branchId, status: "active" },
           student_id: { notIn: charges.map((c) => c.student_id) },
         },
@@ -385,12 +392,22 @@ export class FinanceService {
       }
     }
 
+    // Arxivdagi talaba shu oyda darsga kelmagan va to'lamagan bo'lsa (masalan, faqat probniy) ko'rsatilmaydi
+    const archived = await this.archivedIds(db, groupId);
+    const attended = await this.attendedCounts(
+      db,
+      rows.filter((r) => archived.has(r.student.id)).map((r) => ({ student_id: r.student.id, group_id: groupId, month })),
+    );
     return {
       success: true,
       data: rows
+        .filter((r) => !archived.has(r.student.id) || r.paid > 0 || (attended.get(`${r.student.id}:${groupId}:${month}`) ?? 0) > 0)
         .map((r) => {
           const due = Math.max(0, r.price - r.discount - r.credit);
-          return { ...r, due, debt: Math.max(0, due - r.paid), overpaid: Math.max(0, r.paid - due) };
+          return {
+            ...r, archived: archived.has(r.student.id),
+            due, debt: Math.max(0, due - r.paid), overpaid: Math.max(0, r.paid - due),
+          };
         })
         .sort((a, b) => a.student.full_name.localeCompare(b.student.full_name)),
     };
@@ -713,6 +730,15 @@ export class FinanceService {
       result.set(key, (result.get(key) ?? 0) + 1);
     }
     return result;
+  }
+
+  /** Guruh arxividagi (chiqarilgan) talabalar */
+  private async archivedIds(tx: Tx, groupId: number) {
+    const rows = await tx.studentGroup.findMany({
+      where: { group_id: groupId, status: "inactive" },
+      select: { student_id: true },
+    });
+    return new Set(rows.map((r) => r.student_id));
   }
 
   /** Guruh bo'yicha bekor qilingan kunlar ("YYYY-MM-DD") */

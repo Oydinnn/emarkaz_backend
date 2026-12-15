@@ -306,6 +306,7 @@ export class UsersService {
                 where: { id: userId },
                 include: {
                     studentGroups: {
+                        where: { status: Status.active },
                         include: {
                             groups: true
                         }

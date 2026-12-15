@@ -69,6 +69,7 @@ export class StudentsService {
     const myGroups = await this.prisma.studentGroup.findMany({
       where: {
         student_id: currentUser.id,
+        status: Status.active,
       },
       select: {
         groups: {
@@ -163,6 +164,7 @@ export class StudentsService {
         telegram: true,
         note: true,
         studentGroups: {
+          where: { status: Status.active },
           select: {
             groups: {
               select: {
@@ -493,15 +495,17 @@ export class StudentsService {
         data: updateData,
       });
 
-    // Qolgan guruhlarning yozuvi (qo'shilgan sanasi) saqlanadi, faqat chiqarilganlar o'chadi
+    // Chiqarilgan guruhlar o'chirilmaydi, arxivlanadi (qarzi va tarixi saqlanadi)
     if (validGroups) {
+      const now = new Date();
       await this.prisma.$raw().$transaction(async (tx) => {
-        await tx.studentGroup.deleteMany({
-          where: { student_id: id, group_id: { notIn: validGroups } },
+        await tx.studentGroup.updateMany({
+          where: { student_id: id, status: Status.active, group_id: { notIn: validGroups } },
+          data: { status: Status.inactive, left_at: now, left_reason: null, update_at: now },
         });
         await tx.studentGroup.updateMany({
-          where: { student_id: id, group_id: { in: validGroups } },
-          data: { status: Status.active },
+          where: { student_id: id, group_id: { in: validGroups }, status: { not: Status.active } },
+          data: { status: Status.active, left_at: null, left_reason: null, update_at: now },
         });
         await tx.studentGroup.createMany({
           data: validGroups.map((group_id) => ({ student_id: id, group_id })),

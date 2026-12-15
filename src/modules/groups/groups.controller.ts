@@ -20,6 +20,7 @@ import { GroupStatus, Role } from "@prisma/client";
 import { ApiBearerAuth, ApiOperation, ApiQuery } from "@nestjs/swagger";
 import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
+import { ArchiveStudentDto, RestoreStudentDto } from "./dto/archive.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 
 @ApiBearerAuth()
@@ -137,6 +138,40 @@ export class GroupsController {
     @Body("force") force?: boolean,
   ) {
     return this.groupService.toggleStatus(id, status, force === true);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — guruh arxivi (chiqarilgan talabalar)` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get(":id/archive")
+  getArchive(@Param("id", ParseIntPipe) id: number) {
+    return this.groupService.getArchive(id);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — talabani arxivga o'tkazish` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Patch(":id/students/:studentId/archive")
+  archiveStudent(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("studentId", ParseIntPipe) studentId: number,
+    @Body() payload: ArchiveStudentDto,
+    @Req() req: any,
+  ) {
+    return this.groupService.archiveStudent(id, studentId, payload.reason, req.user);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — arxivdagi talabani qaytarish` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Patch(":id/students/:studentId/restore")
+  restoreStudent(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("studentId", ParseIntPipe) studentId: number,
+    @Body() payload: RestoreStudentDto,
+    @Req() req: any,
+  ) {
+    return this.groupService.restoreStudent(id, studentId, req.user, payload?.force === true);
   }
 
   // ── DELETE ──────────────────────────────────────────────

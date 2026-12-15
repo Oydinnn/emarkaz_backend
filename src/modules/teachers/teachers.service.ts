@@ -111,6 +111,7 @@ export class TeachersService {
           },
         },
         studentGroups: {
+          where: { status: Status.active },
           select: {
             students: {
               select: {

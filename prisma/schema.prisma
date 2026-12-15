@@ -266,6 +266,9 @@ model StudentGroup {
   status     Status   @default(active)
   created_at DateTime @default(now())
   update_at  DateTime @default(now())
+  /// Arxiv: guruhdan chiqarilgan sana va sababi (status = inactive)
+  left_at     DateTime?
+  left_reason String?
 
   students Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
   groups   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)

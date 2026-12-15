@@ -47,17 +47,17 @@ export class StudentGroupService {
             where: {
                 student_id: payload.student_id,
                 group_id: payload.group_id,
-                status: Status.active
             }
         })
 
-        if (existGroupStudent) {
+        if (existGroupStudent?.status === Status.active) {
             throw new ConflictException("Stundet is already in group")
         }
 
         const existGroupStundetCount = await this.prisma.studentGroup.count({
             where: {
-                group_id: payload.group_id
+                group_id: payload.group_id,
+                status: Status.active
             }
         })
 
@@ -66,9 +66,17 @@ export class StudentGroupService {
         }
 
 
-        await this.prisma.studentGroup.create({
-            data: payload
-        })
+        // Arxivda bo'lsa qaytariladi (yozuv takrorlanmaydi)
+        if (existGroupStudent) {
+            await this.prisma.studentGroup.update({
+                where: { id: existGroupStudent.id },
+                data: { status: Status.active, left_at: null, left_reason: null, update_at: new Date() }
+            })
+        } else {
+            await this.prisma.studentGroup.create({
+                data: payload
+            })
+        }
 
         return {
             success: true,

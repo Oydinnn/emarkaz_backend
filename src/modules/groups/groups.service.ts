@@ -527,14 +527,16 @@ export class GroupsService {
         });
       }
 
-      // Qolgan o'quvchilarning yozuvi (qo'shilgan sanasi) saqlanadi
+      // Olib tashlangan o'quvchi o'chirilmaydi, arxivlanadi (qarzi va tarixi saqlanadi)
       if (Array.isArray(students)) {
-        await tx.studentGroup.deleteMany({
+        const now = new Date();
+        await tx.studentGroup.updateMany({
           where: { group_id: id, status: Status.active, student_id: { notIn: students } },
+          data: { status: Status.inactive, left_at: now, left_reason: null, update_at: now },
         });
         await tx.studentGroup.updateMany({
-          where: { group_id: id, student_id: { in: students } },
-          data: { status: Status.active },
+          where: { group_id: id, student_id: { in: students }, status: { not: Status.active } },
+          data: { status: Status.active, left_at: null, left_reason: null, update_at: now },
         });
         await tx.studentGroup.createMany({
           data: students.map((student_id) => ({ group_id: id, student_id })),
@@ -544,6 +546,87 @@ export class GroupsService {
     });
 
     return { success: true, message: "Guruh yangilandi" };
+  }
+
+  /** Guruh arxivi: chiqarilgan talabalar */
+  async getArchive(groupId: number) {
+    const group = await this.prisma.group.findFirst({ where: { id: groupId }, select: { id: true } });
+    if (!group) throw new NotFoundException("Bunday guruh topilmadi.");
+    const rows = await this.prisma.studentGroup.findMany({
+      where: { group_id: groupId, status: Status.inactive },
+      select: {
+        created_at: true, left_at: true, left_reason: true,
+        students: { select: { id: true, full_name: true, phone: true } },
+      },
+      orderBy: { left_at: "desc" },
+    });
+    return {
+      success: true,
+      data: rows.map((r) => ({
+        student: r.students, joined_at: r.created_at, left_at: r.left_at, left_reason: r.left_reason,
+      })),
+    };
+  }
+
+  /** Talabani guruhdan arxivga o'tkazish (o'chirilmaydi) */
+  async archiveStudent(groupId: number, studentId: number, reason: string | undefined, actor: { id: number; role: string }) {
+    const member = await this.prisma.studentGroup.findFirst({
+      where: { group_id: groupId, student_id: studentId, status: Status.active },
+    });
+    if (!member) throw new NotFoundException("Talaba bu guruhda faol emas");
+
+    const now = new Date();
+    await this.prisma.$raw().$transaction(async (tx) => {
+      const updated = await tx.studentGroup.update({
+        where: { id: member.id },
+        data: { status: Status.inactive, left_at: now, left_reason: reason?.trim() || null, update_at: now },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: currentBranchId(), actor_id: actor.id, actor_role: actor.role,
+          action: "student_group.archive", entity: "StudentGroup", entity_id: member.id,
+          before: JSON.parse(JSON.stringify(member)), after: JSON.parse(JSON.stringify(updated)),
+        },
+      });
+    });
+    return { success: true, message: "Talaba arxivga o'tkazildi" };
+  }
+
+  /** Arxivdagi talabani guruhga qaytarish (jadval va joy tekshiriladi) */
+  async restoreStudent(groupId: number, studentId: number, actor: { id: number; role: string }, force = false) {
+    const member = await this.prisma.studentGroup.findFirst({
+      where: { group_id: groupId, student_id: studentId, status: Status.inactive },
+    });
+    if (!member) throw new NotFoundException("Arxivda bunday talaba yo'q");
+
+    const active = await this.prisma.studentGroup.findMany({
+      where: { group_id: groupId, status: Status.active },
+      select: { student_id: true },
+    });
+    await this.checkGroupChange(groupId, { students: [...active.map((a) => a.student_id), studentId], force } as UpdateGroupDto);
+
+    // Keyingi oyda yoki undan keyin qaytsa, hisob qaytgan sanadan boshlanadi (oradagi oylar uchun qarz yozilmaydi)
+    const now = new Date();
+    const monthOf = (d: Date) => tashkentDateKey(d).slice(0, 7);
+    const rejoined = member.left_at && monthOf(member.left_at) < monthOf(now);
+
+    await this.prisma.$raw().$transaction(async (tx) => {
+      const updated = await tx.studentGroup.update({
+        where: { id: member.id },
+        data: {
+          status: Status.active, left_at: null, left_reason: null, update_at: now,
+          ...(rejoined ? { created_at: now } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: currentBranchId(), actor_id: actor.id, actor_role: actor.role,
+          action: "student_group.restore", entity: "StudentGroup", entity_id: member.id,
+          before: JSON.parse(JSON.stringify(member)), after: JSON.parse(JSON.stringify(updated)),
+        },
+      });
+    });
+    return { success: true, message: "Talaba guruhga qaytarildi" };
   }
 
   async toggleStatus(id: number, status: GroupStatus, force?: boolean) {

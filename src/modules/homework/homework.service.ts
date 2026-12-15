@@ -180,6 +180,7 @@ export class HomeworkService {
     const existStudentInGroup = await this.prisma.studentGroup.count({
       where: {
         group_id: groupId,
+        status: Status.active,
       },
     });
 
@@ -293,6 +294,7 @@ export class HomeworkService {
     const studentIds = await this.prisma.studentGroup.findMany({
       where: {
         group_id: groupId,
+        status: Status.active,
       },
       select: {
         student_id: true, 
@@ -310,6 +312,7 @@ export class HomeworkService {
     const topshirmaganTalabalar = await this.prisma.studentGroup.findMany({
       where: {
         group_id: groupId,
+        status: Status.active,
         student_id: {
           notIn: topshirganTalabalarIds,
         },
