@@ -212,11 +212,14 @@ export class FinanceService {
       .sort((a, b) => (a.date === b.date ? a.lessonId - b.lessonId : a.date < b.date ? -1 : 1));
   }
 
-  /** Nechta dars sarflangan va nechta paket boshlangan (kamida 1) */
+  /**
+   * Nechta dars sarflangan va nechta paket boshlangan.
+   * Paket birinchi oddiy darsdan (keldi yoki sababsiz) boshlanadi: faqat probniy darsi bor talabada qarz yo'q.
+   */
   private async packageUsage(tx: Tx, studentId: number, groupId: number, perPackage: number | null) {
     const n = perPackage && perPackage > 0 ? perPackage : 1;
     const lessons = await this.packageLessons(tx, studentId, groupId);
-    return { lessons, used: lessons.length, perPackage: n, started: Math.max(1, Math.ceil(lessons.length / n)) };
+    return { lessons, used: lessons.length, perPackage: n, started: Math.ceil(lessons.length / n) };
   }
 
   /** n-paket hisobini topadi, yo'q bo'lsa kurs narxi va chegirma bilan yaratadi */
@@ -276,7 +279,8 @@ export class FinanceService {
     for (const student of students.values()) {
       const usage = await this.packageUsage(db, student.id, groupId, group.courses.package_lessons);
       const own = charges.filter((c) => c.student_id === student.id);
-      const maxNo = Math.max(usage.started, ...own.map((c) => Number(c.month.slice(1))));
+      // Kamida 1-paket ko'rsatiladi (boshlanmagan bo'lsa ham: oldindan to'lov uchun)
+      const maxNo = Math.max(1, usage.started, ...own.map((c) => Number(c.month.slice(1))));
 
       const packages: any[] = [];
       for (let n = 1; n <= maxNo; n++) {
@@ -300,12 +304,14 @@ export class FinanceService {
           payments: c ? c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })) : [],
         });
       }
-      const current = packages[usage.started - 1];
+      const currentNo = Math.max(1, usage.started);
+      const current = packages[currentNo - 1];
       data.push({
         student,
         per_package: usage.perPackage,
         used_total: usage.used,
-        current_no: usage.started,
+        current_no: currentNo,
+        current_started: usage.started > 0,
         current_used: current.used,
         current_left: usage.perPackage - current.used,
         debt: packages.reduce((s, p) => s + p.debt, 0),

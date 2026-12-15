@@ -210,6 +210,9 @@ export class GroupsService {
             name: true,
             duration_month: true, // Kurs necha oy davom etishi
             duration_hours: true, // Jami dars soatlari
+            price: true,
+            billing_type: true, // MONTHLY | PACKAGE (To'lovlar sahifasi uchun)
+            package_lessons: true,
           },
         },
         rooms: {
@@ -257,6 +260,10 @@ export class GroupsService {
       course: el.courses?.name || "Noma'lum",
       course_duration_month: el.courses?.duration_month || 0,
       course_duration_hours: el.courses?.duration_hours || 0,
+      // To'lovlar sahifasi: oylik yoki paket kurs
+      course_price: Number(el.courses?.price ?? 0),
+      course_billing_type: el.courses?.billing_type ?? "MONTHLY",
+      course_package_lessons: el.courses?.package_lessons ?? null,
       room: el.rooms?.name || "Noma'lum",
       teachers: el.groupTeachers?.map((gt) => gt.teacher) || [],
       students: el.studentGroups?.map((sg) => sg.students) || [],
