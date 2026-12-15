@@ -80,6 +80,7 @@ export class StudentsService {
             start_date: true,
             week_day: true,
             start_time: true,
+            day_times: true,
             courses: {
               select: {
                 name: true,
@@ -115,11 +116,13 @@ export class StudentsService {
       status: el.groups.status,
       weekDay: el.groups.week_day,
       startTime: el.groups.start_time,
+      day_times: el.groups.day_times ?? null,
       teachers: el.groups.groupTeachers.map((teacher) => ({
         full_name: teacher.teacher.full_name,
         week_day: el.groups.week_day,
         role: "TEACHER",
         start_time: el.groups.start_time,
+        day_times: el.groups.day_times ?? null,
         duration_hours: el.groups.courses.duration_hours,
       })),
     }));
@@ -370,6 +373,7 @@ export class StudentsService {
                 status: true,
                 start_date: true,
                 start_time: true,
+                day_times: true,
                 week_day: true,
                 courses: { select: { name: true, duration_hours: true } },
                 rooms: { select: { name: true } },
@@ -430,6 +434,7 @@ export class StudentsService {
           status: sg.groups.status,
           start_date: sg.groups.start_date,
           start_time: sg.groups.start_time,
+          day_times: sg.groups.day_times ?? null,
           week_day: sg.groups.week_day,
           course: sg.groups.courses?.name ?? null,
           duration_minutes: sg.groups.courses?.duration_hours ?? null,
