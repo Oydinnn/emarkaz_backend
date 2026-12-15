@@ -743,13 +743,23 @@ export class FinanceService {
     if (actor.role !== Role.TEACHER) throw new ForbiddenException();
     const res = await this.getPayroll(month, actor.id);
     const row = res.data[0];
-    const groups = new Map<string, number>();
-    for (const i of row?.items ?? []) groups.set(i.group, (groups.get(i.group) ?? 0) + i.amount);
+    // Guruh -> talabalar. To'lov va chegirma ma'lumoti ustozga berilmaydi.
+    type MyStudent = { student: string; month: string; attended: number | null; planned: number | null; amount: number };
+    const groups = new Map<string, { group: string; amount: number; students: MyStudent[] }>();
+    for (const i of row?.items ?? []) {
+      if (!groups.has(i.group)) groups.set(i.group, { group: i.group, amount: 0, students: [] });
+      const g = groups.get(i.group)!;
+      g.amount += i.amount;
+      g.students.push({
+        student: i.student, month: i.month,
+        attended: i.attended ?? null, planned: i.planned ?? null, amount: i.amount,
+      });
+    }
     return {
       success: true,
       data: {
         month, status: row?.status ?? "DRAFT", total: row?.total ?? 0,
-        groups: [...groups].map(([group, amount]) => ({ group, amount })),
+        groups: [...groups.values()],
       },
     };
   }
