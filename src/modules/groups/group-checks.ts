@@ -1,6 +1,7 @@
-import { ConflictException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, NotFoundException } from "@nestjs/common";
 import { Status } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
+import { timeForDay } from "src/common/utils/lesson-time";
 
 // Guruh qoidalari: qat'iy taqiqlar (errors) va ogohlantirishlar (warnings).
 // force=true faqat ogohlantirishlarni o'tkazib yuboradi.
@@ -11,6 +12,7 @@ export type GroupPlan = {
   course_id: number;
   start_date: Date;
   start_time: string;
+  day_times?: Record<string, string> | null;
   week_day: string[];
   max_student: number;
   teacherIds: number[];
@@ -29,6 +31,27 @@ const toMinutes = (time: string) => {
   const [h, m] = time.split(":").map(Number);
   return h * 60 + m;
 };
+
+const DAY_UZ: Record<string, string> = {
+  MONDAY: "Dush", TUESDAY: "Sesh", WEDNESDAY: "Chor", THURSDAY: "Pay",
+  FRIDAY: "Jum", SATURDAY: "Shan", SUNDAY: "Yak",
+};
+
+/** Kunlar vaqtini tozalaydi: faqat dars kunlari, "HH:mm", asosiy vaqtdan farqlilari; bo'sh bo'lsa null */
+export function normalizeDayTimes(
+  dayTimes: Record<string, string> | null | undefined, weekDays: string[], startTime: string,
+): Record<string, string> | null {
+  if (!dayTimes) return null;
+  const out: Record<string, string> = {};
+  for (const [day, time] of Object.entries(dayTimes)) {
+    if (!weekDays.includes(day)) continue;
+    if (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      throw new BadRequestException(`${DAY_UZ[day] ?? day} kuni uchun vaqt noto'g'ri: "${time}" (HH:mm bo'lishi kerak)`);
+    }
+    if (time !== startTime) out[day] = time;
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 const addMonths = (date: Date, months: number) => {
   const result = new Date(date);
@@ -75,9 +98,7 @@ export async function assertGroupRules(
   const studentIds = changes.schedule ? plan.studentIds : changes.addedStudentIds;
 
   if (changes.schedule || teacherIds.length || studentIds.length) {
-    // Course.duration_hours ustunida DAQIQA saqlanadi
-    const start = toMinutes(plan.start_time);
-    const end = start + course.duration_hours;
+    // Course.duration_hours ustunida DAQIQA saqlanadi. Har bir umumiy kun o'z vaqti bilan solishtiriladi
     const from = plan.start_date;
     const to = addMonths(from, course.duration_month);
 
@@ -98,15 +119,22 @@ export async function assertGroupRules(
     });
 
     for (const other of others) {
-      const otherStart = toMinutes(other.start_time);
-      const otherEnd = otherStart + other.courses.duration_hours;
       const otherTo = addMonths(other.start_date, other.courses.duration_month);
-
-      const sameTime = start < otherEnd && otherStart < end;
       const samePeriod = from < otherTo && other.start_date < to;
-      if (!sameTime || !samePeriod) continue;
+      if (!samePeriod) continue;
 
-      const label = `"${other.name}" (${other.start_time} da)`;
+      // To'qnashgan birinchi kun (masalan Se 10:00)
+      const clashDay = plan.week_day.find((d) => {
+        if (!other.week_day.includes(d)) return false;
+        const start = toMinutes(timeForDay(plan, d));
+        const end = start + course.duration_hours;
+        const otherStart = toMinutes(timeForDay(other, d));
+        const otherEnd = otherStart + other.courses.duration_hours;
+        return start < otherEnd && otherStart < end;
+      });
+      if (!clashDay) continue;
+
+      const label = `"${other.name}" (${DAY_UZ[clashDay] ?? clashDay} ${timeForDay(other, clashDay)} da)`;
 
       if (changes.schedule && other.room_id === plan.room_id) {
         errors.push(`Xona band: ${label} guruhi bilan vaqt to'qnashmoqda.`);

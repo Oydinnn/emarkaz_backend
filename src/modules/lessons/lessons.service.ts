@@ -229,6 +229,7 @@ export class LessonsService {
       where: { id: groupId, status: Status.active },
       select: {
         start_time: true,
+        day_times: true,
         week_day: true,
         courses: { select: { duration_hours: true } },
         groupTeachers: { select: { teacher_id: true } },

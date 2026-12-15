@@ -44,10 +44,17 @@ export function lessonDateValue(dateKey: string) {
   return new Date(`${dateKey}T00:00:00.000Z`);
 }
 
+/** Shu hafta kunidagi dars vaqti: kunga alohida vaqt bo'lsa o'sha, aks holda asosiy vaqt */
+export function timeForDay(group: { start_time: string; day_times?: any }, weekDay: string): string {
+  const t = group.day_times && typeof group.day_times === "object" ? group.day_times[weekDay] : null;
+  return typeof t === "string" && t ? t : group.start_time;
+}
+
 /** Faqat TEACHER uchun chaqiriladi. Admin/SuperAdmin uchun tekshiruv yo'q. */
 export function assertWithinLessonTime(
   group: {
     start_time: string;
+    day_times?: any;
     week_day: any;
     courses: { duration_hours: any };
   },
@@ -61,7 +68,7 @@ export function assertWithinLessonTime(
     );
   }
 
-  const [h, m] = group.start_time.split(":").map(Number);
+  const [h, m] = timeForDay(group, now.weekDay).split(":").map(Number);
   const start = h * 60 + m;
   // Diqqat: Course.duration_hours ustunida DAQIQA saqlanadi (masalan 90 = 90 min)
   const end = start + Number(group.courses.duration_hours);

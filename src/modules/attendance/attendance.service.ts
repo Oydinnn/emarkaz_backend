@@ -105,6 +105,7 @@ export class AttendanceService {
         groups: {
           select: {
             start_time: true,
+            day_times: true,
             week_day: true,
             groupTeachers: { select: { teacher_id: true } },
             courses: { select: { duration_hours: true } },

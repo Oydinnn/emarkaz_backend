@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import {  WeekDay } from "@prisma/client";
 import { Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDateString, IsEnum, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsEnum, IsNumber, IsObject, IsOptional, IsString } from "class-validator";
 
 
 export class CreateGroupDto {
@@ -32,6 +32,11 @@ export class CreateGroupDto {
     @ApiProperty()
     @IsString()
     start_time: string
+
+    @ApiPropertyOptional({ example: { SUNDAY: "15:00" }, description: "Kunlarga qarab boshqa vaqt; yo'q kunlar start_time da" })
+    @IsOptional()
+    @IsObject()
+    day_times?: Record<string, string> | null
 
     @ApiProperty()
     @IsNumber()

@@ -7,7 +7,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "src/core/database/prisma.service";
 import { CreateGroupDto } from "./dto/create.dto";
-import { GroupStatus, HomeworkStatus, Role, Status } from "@prisma/client";
+import { GroupStatus, HomeworkStatus, Prisma, Role, Status } from "@prisma/client";
 import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
@@ -16,7 +16,7 @@ import { assertWithinLessonTime, lessonDateValue, tashkentDateKey } from "src/co
 import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 
 
-import { assertGroupRules } from "./group-checks";
+import { assertGroupRules, normalizeDayTimes } from "./group-checks";
 
 @Injectable()
 export class GroupsService {
@@ -201,6 +201,7 @@ export class GroupsService {
         max_student: true,
         start_date: true,
         start_time: true,
+        day_times: true,
         week_day: true,
         status: true,
         description: true,
@@ -252,6 +253,7 @@ export class GroupsService {
       max_student: el.max_student,
       start_date: el.start_date,
       start_time: el.start_time,
+      day_times: el.day_times ?? null,
       weekDay: el.week_day,
       status: el.status,
       description: el.description,
@@ -297,6 +299,7 @@ export class GroupsService {
         },
         start_date: true, // Boshlanish sanasi
         start_time: true, // Dars boshlanish vaqti
+        day_times: true, // Kunlarga qarab boshqa vaqt
         week_day: true, // Hafta dars kunlari (["MONDAY","WEDNESDAY"...])
         max_student: true, // Maksimal talabalar
         description: true,
@@ -350,6 +353,7 @@ export class GroupsService {
         status: group.status,
         start_date: group.start_date,
         start_time: group.start_time,
+        day_times: group.day_times ?? null,
         week_day: group.week_day, // Frontend dars jadvali uchun
         max_student: group.max_student,
         description: group.description,
@@ -377,6 +381,7 @@ export class GroupsService {
     const teacherIds = Array.from(new Set<number>(payload.teachers ?? []));
     const studentIds = Array.from(new Set<number>(payload.students ?? []));
     await this.assertMembers(teacherIds, studentIds);
+    const dayTimes = normalizeDayTimes(payload.day_times, payload.week_day as string[], payload.start_time);
 
     await assertGroupRules(
       this.prisma,
@@ -385,6 +390,7 @@ export class GroupsService {
         course_id: payload.course_id,
         start_date: new Date(payload.start_date),
         start_time: payload.start_time,
+        day_times: dayTimes,
         week_day: payload.week_day as string[],
         max_student: payload.max_student,
         teacherIds,
@@ -407,6 +413,7 @@ export class GroupsService {
         course_id: payload.course_id,
         room_id: payload.room_id,
         start_time: payload.start_time,
+        day_times: dayTimes ?? Prisma.DbNull,
         max_student: payload.max_student,
         week_day: payload.week_day as string[],
         start_date: new Date(payload.start_date),
@@ -443,6 +450,22 @@ export class GroupsService {
     }
   }
 
+  /** Tahrirdan keyingi kunlar vaqti (berilmagan bo'lsa eskisi, yangi kunlar/asosiy vaqt bo'yicha tozalanadi) */
+  private nextDayTimes(
+    group: { start_time: string; week_day: string[]; day_times: unknown },
+    payload: UpdateGroupDto,
+  ) {
+    const source =
+      payload.day_times !== undefined
+        ? payload.day_times
+        : (group.day_times as Record<string, string> | null);
+    return normalizeDayTimes(
+      source,
+      (payload.week_day as string[] | undefined) ?? group.week_day,
+      payload.start_time ?? group.start_time,
+    );
+  }
+
   // Tahrirlash va qayta faollashtirish uchun umumiy tekshiruv
   private async checkGroupChange(id: number, payload: UpdateGroupDto) {
     const group = await this.prisma.group.findFirst({
@@ -471,6 +494,7 @@ export class GroupsService {
       course_id: payload.course_id ?? group.course_id,
       start_date: payload.start_date ? new Date(payload.start_date) : group.start_date,
       start_time: payload.start_time ?? group.start_time,
+      day_times: this.nextDayTimes(group, payload),
       week_day: (payload.week_day as string[] | undefined) ?? group.week_day,
       max_student: payload.max_student ?? group.max_student,
       teacherIds,
@@ -482,6 +506,7 @@ export class GroupsService {
       roomChanged ||
       next.course_id !== group.course_id ||
       next.start_time !== group.start_time ||
+      JSON.stringify(next.day_times) !== JSON.stringify(group.day_times ?? null) ||
       day(next.start_date) !== day(group.start_date) ||
       [...next.week_day].sort().join() !== [...group.week_day].sort().join();
 
@@ -502,7 +527,15 @@ export class GroupsService {
   async updateGroup(id: number, payload: UpdateGroupDto) {
     await this.checkGroupChange(id, payload);
 
-    const { teachers, students, force, ...rest } = payload;
+    const { teachers, students, force, day_times: _dayTimes, ...rest } = payload;
+    // Kunlar vaqti: kun yoki asosiy vaqt o'zgarsa ham qayta tozalanadi
+    let dayTimesData: Record<string, string> | typeof Prisma.DbNull | undefined;
+    if (payload.day_times !== undefined || payload.week_day || payload.start_time) {
+      const current = await this.prisma.group.findFirst({
+        where: { id }, select: { start_time: true, week_day: true, day_times: true },
+      });
+      if (current) dayTimesData = this.nextDayTimes(current, payload) ?? Prisma.DbNull;
+    }
     if (rest.name) {
       const sameName = await this.prisma.group.findFirst({
         where: { name: rest.name, id: { not: id } },
@@ -515,7 +548,10 @@ export class GroupsService {
 
     // Guruh, o'qituvchi va talabalar yuqorida tekshirilgan
     await this.prisma.$raw().$transaction(async (tx) => {
-      await tx.group.update({ where: { id }, data: { ...rest } });
+      await tx.group.update({
+        where: { id },
+        data: { ...rest, ...(dayTimesData !== undefined ? { day_times: dayTimesData } : {}) },
+      });
 
       if (Array.isArray(teachers)) {
         await tx.groupTeacher.deleteMany({

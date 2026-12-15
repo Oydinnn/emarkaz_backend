@@ -222,6 +222,8 @@ model Group {
   start_date  DateTime
   week_day    String[]
   start_time  String
+  /// Kunlarga qarab boshqa vaqt: {"SUNDAY":"15:00"}. Yo'q kunlar start_time da o'tadi
+  day_times   Json?
   max_student Int
   status      GroupStatus @default(active)
   created_at  DateTime    @default(now())
