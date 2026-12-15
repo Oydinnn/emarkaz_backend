@@ -158,7 +158,11 @@ export class AttendanceService {
     const { count } = await this.prisma.attendance.updateMany({
       where: { lesson_id: payload.lesson_id, student_id: payload.student_id },
       // Kelgan deb belgilansa "sababli" belgisi olib tashlanadi
-      data: { isPresent: payload.isPresent, ...(payload.isPresent ? { excused: false } : {}), ...author },
+      data: {
+        isPresent: payload.isPresent,
+        ...(payload.isPresent ? { excused: false } : { is_trial: false }),
+        ...author,
+      },
     });
 
     if (!count) {

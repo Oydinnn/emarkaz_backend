@@ -10,7 +10,7 @@ import { Roles } from "src/common/decorators/role";
 import { FinanceService } from "./finance.service";
 import {
   ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto,
-  GroupQueryDto, LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto,
+  GroupQueryDto, LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto, SetTrialDto,
 } from "./dto/finance.dto";
 
 /** Standart: ADMIN va SUPERADMIN. "Owner" belgili amallar faqat asosiy admin uchun. */
@@ -82,6 +82,12 @@ export class FinanceController {
   @Delete("lesson-cancels/:id")
   deleteLessonCancel(@Param("id", ParseIntPipe) id: number, @Req() req) {
     return this.service.deleteLessonCancel(id, req.user);
+  }
+
+  @Roles(Role.ADMIN, Role.SUPERADMIN, Role.TEACHER)
+  @Patch("attendance/trial")
+  setTrial(@Body() dto: SetTrialDto, @Req() req) {
+    return this.service.setTrial(dto, req.user);
   }
 
   @UseGuards(BranchOwnerGuard)

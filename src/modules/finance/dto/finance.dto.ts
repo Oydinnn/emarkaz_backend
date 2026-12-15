@@ -77,9 +77,14 @@ export class CreateDiscountDto {
   @IsString() @IsNotEmpty() @MaxLength(200)
   reason: string;
 
-  @ApiProperty({ description: "true: ustoz oyligidan ham ushlanadi" })
+  @ApiProperty({ description: "true: ustoz oyligiga ta'sir qiladi (teacher_amount majburiy)" })
   @IsBoolean()
   affects_salary: boolean;
+
+  @ApiPropertyOptional({ example: 200000, description: "affects_salary=true: shu talaba uchun ustozga qoladigan summa" })
+  @IsOptional()
+  @IsInt() @Min(0) @Max(1_000_000_000)
+  teacher_amount?: number;
 
   @ApiProperty({ example: "2026-12", description: "Oylik kurs: YYYY-MM. Paket kurs: P0001 ..." })
   @Matches(PERIOD, PERIOD_MSG)
@@ -137,6 +142,19 @@ export class SetExcusedDto {
   @ApiProperty({ description: "true: sababli (paketdan dars ayrilmaydi)" })
   @IsBoolean()
   excused: boolean;
+}
+
+export class SetTrialDto {
+  @ApiProperty() @IsInt() group_id: number;
+  @ApiProperty() @IsInt() student_id: number;
+
+  @ApiProperty({ example: "2026-12-09" })
+  @Matches(DATE, DATE_MSG)
+  date: string;
+
+  @ApiProperty({ description: "true: probniy dars (bepul, ustozga pul yozilmaydi, paketdan ayrilmaydi)" })
+  @IsBoolean()
+  is_trial: boolean;
 }
 
 export class ApprovePayrollDto extends MonthQueryDto {

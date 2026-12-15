@@ -903,9 +903,11 @@ export class GroupsService {
     // Yo'qlama: talaba -> { sana: keldi/kelmadi }. Bir xil sana uchun oxirgi yozuv (katta id) hisobga olinadi
     const records = new Map<number, Record<string, boolean>>();
     const excusedRec = new Map<number, Record<string, boolean>>();
+    const trialRec = new Map<number, Record<string, boolean>>();
     for (const s of students) {
       records.set(s.id, {});
       excusedRec.set(s.id, {});
+      trialRec.set(s.id, {});
     }
 
     const lessonIds = lessons.map((l) => l.id);
@@ -916,7 +918,7 @@ export class GroupsService {
           lesson_id: { in: lessonIds },
           student_id: { in: studentIds },
         },
-        select: { lesson_id: true, student_id: true, isPresent: true, excused: true },
+        select: { lesson_id: true, student_id: true, isPresent: true, excused: true, is_trial: true },
         orderBy: { id: "asc" },
       });
       for (const a of attendances) {
@@ -925,6 +927,8 @@ export class GroupsService {
         records.get(a.student_id)![date] = a.isPresent;
         if (!a.isPresent && a.excused) excusedRec.get(a.student_id)![date] = true;
         else delete excusedRec.get(a.student_id)![date];
+        if (a.isPresent && a.is_trial) trialRec.get(a.student_id)![date] = true;
+        else delete trialRec.get(a.student_id)![date];
       }
     }
 
@@ -1031,15 +1035,19 @@ export class GroupsService {
           const monthRecords: Record<string, boolean> = {};
           const monthExcused: Record<string, boolean> = {};
           const exc = excusedRec.get(s.id)!;
+          const tri = trialRec.get(s.id)!;
+          const monthTrial: Record<string, boolean> = {};
           for (const day of days) {
             if (day.date in rec) monthRecords[day.date] = rec[day.date];
             if (exc[day.date]) monthExcused[day.date] = true;
+            if (tri[day.date]) monthTrial[day.date] = true;
           }
           return {
             id: s.id,
             full_name: s.full_name,
             records: monthRecords,
             excused: monthExcused,
+            trial: monthTrial,
             comments: commentsRec.get(s.id) ?? {},
             month: stat(rec, monthKey),
             course: stat(rec),

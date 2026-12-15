@@ -10,6 +10,8 @@ export interface ChargeNumbers {
   discount: number;
   /** true: chegirma ustoz oyligidan ham ushlanadi. false: zararni markaz ko'taradi */
   affectsSalary: boolean;
+  /** Admin kiritgan: shu talaba uchun ustozga qoladigan to'liq summa (stavka o'rniga) */
+  teacherAmount?: number | null;
 }
 
 export interface LessonNumbers {
@@ -40,6 +42,9 @@ export function attendanceShare({ attended, planned }: LessonNumbers): number {
 export function earned(
   rateType: "FIXED" | "PERCENT", rateValue: number, charge: ChargeNumbers, lessons: LessonNumbers,
 ): number {
+  if (charge.teacherAmount != null) {
+    return Math.round(charge.teacherAmount * attendanceShare(lessons));
+  }
   const base = rateType === "FIXED" ? rateValue : (charge.price * rateValue) / 100;
   return Math.round(base * discountShare(charge) * attendanceShare(lessons));
 }

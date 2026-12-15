@@ -8,6 +8,7 @@ import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
 import {
   ApprovePayrollDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto, SetExcusedDto, SetRateDto,
+  SetTrialDto,
 } from "./dto/finance.dto";
 
 type Actor = { id: number; role: string };
@@ -137,6 +138,7 @@ export class FinanceService {
     return {
       discount_amount: d ? discountAmount(price, d.type, Number(d.value)) : 0,
       discount_affects_salary: d ? d.affects_salary : true,
+      discount_teacher_amount: d && d.affects_salary && d.teacher_amount != null ? Number(d.teacher_amount) : null,
     };
   }
 
@@ -200,7 +202,8 @@ export class FinanceService {
       where: {
         student_id: studentId,
         lesson: { group_id: groupId, status: "active" },
-        OR: [{ isPresent: true }, { isPresent: false, excused: false }],
+        // Probniy dars paketdan ayrilmaydi
+        OR: [{ isPresent: true, is_trial: false }, { isPresent: false, excused: false }],
       },
       select: { isPresent: true, lesson: { select: { id: true, lesson_date: true } } },
     });
@@ -482,6 +485,10 @@ export class FinanceService {
   async createDiscount(dto: CreateDiscountDto, actor: Actor) {
     const branchId = currentBranchId();
     if (dto.type === "PERCENT" && dto.value > 100) throw new BadRequestException("Foiz 100 dan oshmaydi");
+    if (dto.affects_salary && dto.teacher_amount == null) {
+      throw new BadRequestException("Ustoz oyligiga ta'sir qilsa, ustozga qoladigan summani kiriting");
+    }
+    if (!dto.affects_salary) dto.teacher_amount = undefined;
     if (dto.to_month && dto.to_month < dto.from_month) {
       throw new BadRequestException("Tugash oyi boshlanish oyidan oldin bo'lmaydi");
     }
@@ -652,7 +659,10 @@ export class FinanceService {
       const attended = attendedMap.get(`${c.student_id}:${c.group_id}:${c.month}`) ?? 0;
       const total = earned(
         rate.type, rate.value,
-        { price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary },
+        {
+          price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary,
+          teacherAmount: c.discount_teacher_amount != null ? Number(c.discount_teacher_amount) : null,
+        },
         { attended, planned },
       );
       return {
@@ -679,6 +689,7 @@ export class FinanceService {
     const rows = await tx.attendance.findMany({
       where: {
         isPresent: true,
+        is_trial: false, // probniy dars uchun ustozga pul yozilmaydi
         student_id: { in: [...new Set(charges.map((c) => c.student_id))] },
         lesson: {
           status: "active",
@@ -775,6 +786,33 @@ export class FinanceService {
     for (const c of charges) await this.refreshCredit(tx, branchId, c.student_id, groupId, next);
   }
 
+  // ───────── Probniy dars ─────────
+  /** Kelgan talabaning darsini probniy (bepul) qilish. Admin yoki shu guruh ustozi. */
+  async setTrial(dto: SetTrialDto, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      await this.loadGroup(tx, branchId, dto.group_id);
+      if (actor.role === Role.TEACHER) {
+        const own = await tx.groupTeacher.findFirst({ where: { group_id: dto.group_id, teacher_id: actor.id } });
+        if (!own) throw new ForbiddenException("Siz bu guruhning ustozi emassiz");
+      }
+      const lesson = await tx.lesson.findFirst({
+        where: { group_id: dto.group_id, lesson_date: new Date(`${dto.date}T00:00:00.000Z`) },
+        select: { id: true },
+      });
+      if (!lesson) throw new NotFoundException("Bu kuni dars topilmadi");
+      const att = await tx.attendance.findFirst({ where: { lesson_id: lesson.id, student_id: dto.student_id } });
+      if (!att) throw new NotFoundException("Bu talaba uchun yo'qlama kiritilmagan");
+      if (!att.isPresent) throw new BadRequestException("Probniy faqat darsga kelgan talabaga belgilanadi");
+      if (att.is_trial === dto.is_trial) {
+        return { success: true, message: dto.is_trial ? "Allaqachon probniy" : "Allaqachon oddiy dars" };
+      }
+      const updated = await tx.attendance.update({ where: { id: att.id }, data: { is_trial: dto.is_trial } });
+      await this.audit(tx, branchId, actor, "attendance.trial", "Attendance", att.id, att, updated);
+      return { success: true, message: dto.is_trial ? "Probniy dars deb belgilandi" : "Oddiy dars qilindi" };
+    });
+  }
+
   // ───────── Sababli yo'qlama ─────────
   async setExcused(dto: SetExcusedDto, actor: Actor) {
     const branchId = currentBranchId();
@@ -827,6 +865,7 @@ export class FinanceService {
       const present = await tx.attendance.findMany({
         where: {
           isPresent: true,
+          is_trial: false,
           lesson: {
             group_id: group.id, status: "active",
             lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },

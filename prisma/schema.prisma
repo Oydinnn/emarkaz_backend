@@ -305,6 +305,8 @@ model Attendance {
   isPresent  Boolean
   /// Faqat kelmaganda: true bo'lsa sababli (paketdan dars ayrilmaydi). Asosiy admin belgilaydi
   excused    Boolean  @default(false)
+  /// Probniy (sinov) dars: bepul, ustozga pul yozilmaydi, paketdan ayrilmaydi. Faqat kelganda
+  is_trial   Boolean  @default(false)
   created_at DateTime @default(now())
   update_at  DateTime @updatedAt
 
@@ -490,6 +492,8 @@ model Discount {
   value          Decimal      @db.Decimal(14, 2)
   reason         String
   affects_salary Boolean
+  /// affects_salary=true bo'lsa: shu talaba uchun ustozga qoladigan to'liq summa (admin kiritadi)
+  teacher_amount Decimal?     @db.Decimal(14, 2)
   from_month     String
   to_month       String?
   created_by     Int
@@ -514,6 +518,8 @@ model StudentCharge {
   price                   Decimal  @db.Decimal(14, 2)
   discount_amount         Decimal  @default(0) @db.Decimal(14, 2)
   discount_affects_salary Boolean  @default(true)
+  /// Chegirma snapshoti: ustozga qoladigan summa (bo'lsa stavka o'rniga ishlatiladi)
+  discount_teacher_amount Decimal? @db.Decimal(14, 2)
   /// O'tgan oydagi sababli darslar puli (shu oy to'lovidan ayriladi). Faqat oylik kurslar
   credit_amount           Decimal  @default(0) @db.Decimal(14, 2)
   created_at              DateTime @default(now())
