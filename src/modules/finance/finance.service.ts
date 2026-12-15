@@ -634,8 +634,11 @@ export class FinanceService {
         branch_id: branchId, teacher_id: teacherId,
         group: { groupTeachers: { some: { teacher_id: teacherId } } },
       },
+      include: { group: { select: { courses: { select: { billing_type: true } } } } },
     });
     const rateByGroup = new Map(rates.map((r) => [r.group_id, r]));
+    const monthlyGroupIds = rates.filter((r) => r.group.courses.billing_type !== "PACKAGE").map((r) => r.group_id);
+    const packageGroupIds = rates.filter((r) => r.group.courses.billing_type === "PACKAGE").map((r) => r.group_id);
 
     const history = await tx.payroll.findMany({
       where: { branch_id: branchId, teacher_id: teacherId },
@@ -655,8 +658,8 @@ export class FinanceService {
       where: {
         branch_id: branchId,
         OR: [
-          { month, group_id: { in: [...rateByGroup.keys()] } },
-          { month: { in: settledMonths }, group_id: { in: [...rateByGroup.keys()] } },
+          { month, group_id: { in: monthlyGroupIds } },
+          { month: { in: settledMonths }, group_id: { in: monthlyGroupIds } },
           { id: { in: [...already.keys()] }, month: { lt: month } },
         ],
       },
@@ -696,7 +699,73 @@ export class FinanceService {
       };
     }).filter((i) => i.month === month || i.amount !== 0 || !already.has(i.charge_id));
 
-    return { items, total: items.reduce((s, i) => s + i.amount, 0) };
+    const payrollMonths = new Set(history.map((p) => p.month));
+    const pkgItems = await this.calculatePackages(
+      tx, branchId, month, packageGroupIds, rateByGroup, frozen, already, payrollMonths,
+    );
+    const all = [...items, ...pkgItems];
+    return { items: all, total: all.reduce((s, i) => s + i.amount, 0) };
+  }
+
+  /**
+   * Paket kurslar: ustoz faqat talaba kelgan (probniy emas) dars uchun oladi.
+   * Bir dars = paket bo'yicha ustoz summasi / paketdagi darslar soni.
+   * Yig'ma hisob: (shu oy + tasdiqlangan oylar) darslari uchun jami - tasdiqlarda yozilgani.
+   * Shunda dars qaysi oyda o'tilgan bo'lsa, o'sha oyga yoziladi; tasdiqdan keyingi o'zgarish tuzatish bo'ladi;
+   * tasdiqlanmagan oy darslari boshqa oyga aralashmaydi.
+   */
+  private async calculatePackages(
+    tx: Tx, branchId: number, month: string, groupIds: number[],
+    rateByGroup: Map<number, { type: "FIXED" | "PERCENT"; value: Prisma.Decimal }>,
+    frozen: Map<number, { type: "FIXED" | "PERCENT"; value: number }>,
+    already: Map<number, number>,
+    payrollMonths: Set<string>,
+  ) {
+    const charges = await tx.studentCharge.findMany({
+      where: {
+        branch_id: branchId, month: { startsWith: "P" },
+        OR: [{ group_id: { in: groupIds } }, { id: { in: [...already.keys()] } }],
+      },
+      include: {
+        student: { select: { full_name: true } },
+        group: { select: { name: true, courses: { select: { package_lessons: true } } } },
+      },
+      orderBy: [{ group_id: "asc" }, { student_id: "asc" }, { month: "asc" }],
+    });
+
+    const b = monthBounds(month);
+    const lessonsCache = new Map<string, Awaited<ReturnType<FinanceService["packageLessons"]>>>();
+    const items: any[] = [];
+    for (const c of charges) {
+      const current = rateByGroup.get(c.group_id);
+      const rate = frozen.get(c.id) ?? (current ? { type: current.type, value: Number(current.value) } : null);
+      if (!rate) continue;
+
+      const key = `${c.student_id}:${c.group_id}`;
+      if (!lessonsCache.has(key)) lessonsCache.set(key, await this.packageLessons(tx, c.student_id, c.group_id));
+      const per = c.group.courses.package_lessons && c.group.courses.package_lessons > 0 ? c.group.courses.package_lessons : 1;
+      const no = Number(c.month.slice(1));
+      const inPkg = lessonsCache.get(key)!.slice((no - 1) * per, no * per).filter((l) => l.present);
+      const counted = inPkg.filter((l) => l.date.slice(0, 7) === month || payrollMonths.has(l.date.slice(0, 7))).length;
+      const inMonth = inPkg.filter((l) => l.date >= b.first && l.date <= b.last).length;
+
+      const total = earned(
+        rate.type, rate.value,
+        {
+          price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary,
+          teacherAmount: c.discount_teacher_amount != null ? Number(c.discount_teacher_amount) : null,
+        },
+        { attended: counted, planned: per },
+      );
+      const amount = total - (already.get(c.id) ?? 0);
+      if (inMonth === 0 && amount === 0) continue;
+      items.push({
+        charge_id: c.id, month: c.month, package_no: no, group_id: c.group_id, group: c.group.name,
+        student: c.student.full_name, paid: null, attended: inMonth, planned: per,
+        rate_type: rate.type, rate_value: rate.value, amount,
+      });
+    }
+    return items;
   }
 
   /**
@@ -881,11 +950,14 @@ export class FinanceService {
         branch_id: branchId, teacher_id: teacherId,
         group: { status: "active", groupTeachers: { some: { teacher_id: teacherId } } },
       },
-      include: { group: { include: { courses: { select: { billing_type: true } } } } },
+      include: { group: { include: { courses: { select: { billing_type: true, package_lessons: true } } } } },
     });
     for (const { group } of rates) {
-      // Paket kurslar oyligi alohida hisoblanadi (oylik hisob yaratilmaydi)
-      if (group.courses.billing_type === "PACKAGE") continue;
+      // Paket kurslar: shu oyda kelgan darslari tushgan paketlar hisobi yaratiladi
+      if (group.courses.billing_type === "PACKAGE") {
+        await this.materializePackages(tx, branchId, group.id, group.courses.package_lessons, month);
+        continue;
+      }
       if (month < monthOf(group.start_date)) continue;
       const members = await tx.studentGroup.findMany({
         where: { group_id: group.id, status: "active", students: { status: "active", branch_id: branchId } },
@@ -912,6 +984,31 @@ export class FinanceService {
       for (const studentId of ids) {
         await this.ensureCharge(tx, branchId, studentId, group.id, month);
       }
+    }
+  }
+
+  private async materializePackages(tx: Tx, branchId: number, groupId: number, perPackage: number | null, month: string) {
+    const b = monthBounds(month);
+    const present = await tx.attendance.findMany({
+      where: {
+        isPresent: true,
+        is_trial: false,
+        lesson: {
+          group_id: groupId, status: "active",
+          lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
+        },
+        students: { branch_id: branchId, studentGroups: { some: { group_id: groupId } } },
+      },
+      select: { student_id: true },
+      distinct: ["student_id"],
+    });
+    for (const { student_id } of present) {
+      const usage = await this.packageUsage(tx, student_id, groupId, perPackage);
+      const nos = new Set<number>();
+      usage.lessons.forEach((l, idx) => {
+        if (l.present && l.date >= b.first && l.date <= b.last) nos.add(Math.floor(idx / usage.perPackage) + 1);
+      });
+      for (const n of nos) await this.ensurePackageCharge(tx, branchId, student_id, groupId, n);
     }
   }
 
@@ -944,6 +1041,7 @@ export class FinanceService {
           teacher, payroll_id: saved.id, status: saved.status, total: Number(saved.total),
           items: saved.items.map((i) => ({
             charge_id: i.charge_id, month: i.charge.month, group_id: i.charge.group_id,
+            package_no: isPkgKey(i.charge.month) ? Number(i.charge.month.slice(1)) : null,
             group: i.charge.group.name, student: i.charge.student.full_name,
             rate_type: i.rate_type, rate_value: Number(i.rate_value), amount: Number(i.amount),
           })),
@@ -969,14 +1067,17 @@ export class FinanceService {
     const res = await this.getPayroll(month, actor.id);
     const row = res.data[0];
     // Guruh -> talabalar. To'lov va chegirma ma'lumoti ustozga berilmaydi.
-    type MyStudent = { student: string; month: string; attended: number | null; planned: number | null; amount: number };
+    type MyStudent = {
+      student: string; month: string; package_no: number | null;
+      attended: number | null; planned: number | null; amount: number;
+    };
     const groups = new Map<string, { group: string; amount: number; students: MyStudent[] }>();
     for (const i of row?.items ?? []) {
       if (!groups.has(i.group)) groups.set(i.group, { group: i.group, amount: 0, students: [] });
       const g = groups.get(i.group)!;
       g.amount += i.amount;
       g.students.push({
-        student: i.student, month: i.month,
+        student: i.student, month: i.month, package_no: i.package_no ?? null,
         attended: i.attended ?? null, planned: i.planned ?? null, amount: i.amount,
       });
     }
