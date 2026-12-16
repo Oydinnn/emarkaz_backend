@@ -328,6 +328,131 @@ export class FinanceService {
     return { success: true, data };
   }
 
+  /**
+   * Talabaning barcha guruhlari bo'yicha umumiy hisob (arxivdagilar ham).
+   * Har bir oy/paket To'lovlar sahifasidagi hisob bilan bir xil (getCharges / getPackages).
+   * forStudent = true: talabaning o'zi ko'radi (admin ismlari berilmaydi).
+   */
+  async getStudentBalance(studentId: number, forStudent = false) {
+    const branchId = currentBranchId();
+    const db = this.prisma.$raw();
+    const student = await db.student.findFirst({
+      where: { id: studentId, branch_id: branchId },
+      select: { id: true, full_name: true },
+    });
+    if (!student) throw new NotFoundException("Talaba topilmadi");
+
+    const [memberships, ownCharges] = await Promise.all([
+      db.studentGroup.findMany({
+        where: { student_id: studentId, groups: { branch_id: branchId } },
+        select: { group_id: true, status: true, created_at: true },
+      }),
+      db.studentCharge.findMany({
+        where: { student_id: studentId, branch_id: branchId },
+        select: { group_id: true, month: true },
+      }),
+    ]);
+    const groupIds = [...new Set([...memberships.map((m) => m.group_id), ...ownCharges.map((c) => c.group_id)])];
+    const groupsInfo = await db.group.findMany({
+      where: { id: { in: groupIds }, branch_id: branchId },
+      select: {
+        id: true, name: true, start_date: true,
+        courses: { select: { name: true, billing_type: true } },
+      },
+      orderBy: { name: "asc" },
+    });
+    const thisMonth = monthOf(new Date());
+
+    const groups: any[] = [];
+    for (const g of groupsInfo) {
+      const member = memberships.find((m) => m.group_id === g.id);
+      const base = {
+        group: { id: g.id, name: g.name, course: g.courses.name },
+        billing_type: g.courses.billing_type,
+        archived: member?.status !== "active",
+      };
+
+      if (g.courses.billing_type === "PACKAGE") {
+        const row = (await this.getPackages(g.id)).data.find((r) => r.student.id === studentId);
+        if (!row) continue;
+        const packages = row.packages
+          .filter((p: any) => p.started || p.paid > 0)
+          .map((p: any) => ({
+            key: p.key, no: p.no, started: p.started, used: p.used, per_package: row.per_package,
+            price: p.price, discount: p.discount, due: p.started ? p.due : 0,
+            // Boshlanmagan paketga to'lov = oldindan to'lov (qarzdan tashqari, ortiqcha sifatida)
+            paid: p.paid, debt: p.debt, overpaid: p.started ? p.overpaid : p.paid,
+          }));
+        if (!packages.length) continue;
+        groups.push({ ...base, packages, months: [] });
+        continue;
+      }
+
+      // Oylik: guruh boshlangan (yoki talaba qo'shilgan) oydan shu oygacha + hisobi bor oylar
+      const months = new Set(ownCharges.filter((c) => c.group_id === g.id && !isPkgKey(c.month)).map((c) => c.month));
+      let m = monthOf(g.start_date);
+      if (member && monthOf(member.created_at) > m) m = monthOf(member.created_at);
+      for (let guard = 0; m <= thisMonth && guard < 120; guard++) {
+        months.add(m);
+        const [y, mm] = m.split("-").map(Number);
+        m = monthOf(new Date(Date.UTC(y, mm, 15)));
+      }
+      const rows: any[] = [];
+      for (const month of [...months].sort()) {
+        const r = (await this.getCharges(g.id, month)).data.find((x) => x.student.id === studentId);
+        if (!r) continue;
+        if (month > thisMonth) {
+          // Kelgusi oy: faqat oldindan to'lov bo'lsa ko'rsatiladi (qarz emas, oldindan to'langan)
+          if (r.paid <= 0) continue;
+          rows.push({
+            month, started: false, price: r.price, discount: r.discount, credit: r.credit,
+            due: 0, paid: r.paid, debt: 0, overpaid: r.paid,
+          });
+          continue;
+        }
+        rows.push({
+          month, price: r.price, discount: r.discount, credit: r.credit,
+          due: r.due, paid: r.paid, debt: r.debt, overpaid: r.overpaid,
+        });
+      }
+      if (!rows.length) continue;
+      groups.push({ ...base, months: rows, packages: [] });
+    }
+
+    const items = groups.flatMap((g) => [...g.months, ...g.packages]);
+    const sum = (k: string) => items.reduce((s, i) => s + (i[k] ?? 0), 0);
+
+    const payments = await db.payment.findMany({
+      where: { branch_id: branchId, charge: { student_id: studentId } },
+      include: { charge: { select: { month: true, group: { select: { name: true } } } } },
+      orderBy: [{ paid_at: "desc" }, { id: "desc" }],
+    });
+    const adminIds = forStudent ? [] : [...new Set(payments.map((p) => p.created_by))];
+    const admins = adminIds.length
+      ? await db.user.findMany({ where: { id: { in: adminIds } }, select: { id: true, first_name: true, last_name: true } })
+      : [];
+    const adminName = new Map(admins.map((a) => [a.id, `${a.first_name} ${a.last_name}`]));
+
+    return {
+      success: true,
+      data: {
+        student,
+        totals: { due: sum("due"), paid: sum("paid"), debt: sum("debt"), overpaid: sum("overpaid") },
+        groups,
+        payments: payments.map((p) => ({
+          id: p.id,
+          paid_at: toIso(p.paid_at),
+          amount: Number(p.amount),
+          method: p.method,
+          group: p.charge.group.name,
+          key: p.charge.month,
+          cancelled: !!p.cancelled_at,
+          ...(forStudent ? {} : { note: p.note, created_by_name: adminName.get(p.created_by) ?? null }),
+        })),
+      },
+    };
+  }
+
   async getCharges(groupId: number, month: string) {
     const branchId = currentBranchId();
     const db = this.prisma.$raw();

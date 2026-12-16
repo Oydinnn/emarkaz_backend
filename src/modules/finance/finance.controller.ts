@@ -108,6 +108,19 @@ export class FinanceController {
     return this.service.setRate(dto, req.user);
   }
 
+  /** Talabaning umumiy hisobi (barcha guruhlar, oylar/paketlar, to'lovlar) */
+  @Get("students/:id/balance")
+  getStudentBalance(@Param("id", ParseIntPipe) id: number) {
+    return this.service.getStudentBalance(id);
+  }
+
+  /** Talaba o'z hisobini ko'radi */
+  @Roles(Role.STUDENT)
+  @Get("my/balance")
+  getMyBalance(@Req() req) {
+    return this.service.getStudentBalance(req.user.id, true);
+  }
+
   @Roles(Role.TEACHER)
   @Get("payroll/me")
   getMyPayroll(@Query() q: MonthQueryDto, @Req() req) {
