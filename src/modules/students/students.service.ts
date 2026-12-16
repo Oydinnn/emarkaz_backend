@@ -366,6 +366,7 @@ export class StudentsService {
           where: { status: Status.active },
           select: {
             created_at: true,
+            billing_from: true,
             groups: {
               select: {
                 id: true,
@@ -422,6 +423,14 @@ export class StudentsService {
 
     const { studentGroups, ...info } = student;
 
+    // Boshqa guruhdan o'tkazilgan bo'lsa: eski a'zolik left_at = yangi created_at
+    const leftRows = await this.prisma.studentGroup.findMany({
+      where: { student_id: id, status: Status.inactive, left_at: { not: null } },
+      select: { left_at: true, groups: { select: { name: true } } },
+    });
+    const fromName = (at: Date) =>
+      leftRows.find((l) => l.left_at!.getTime() === at.getTime())?.groups.name ?? null;
+
     return {
       success: true,
       data: {
@@ -441,6 +450,8 @@ export class StudentsService {
           room: sg.groups.rooms?.name ?? null,
           teachers: sg.groups.groupTeachers.map((gt) => gt.teacher),
           joined_at: sg.created_at,
+          billing_from: sg.billing_from,
+          transferred_from: fromName(sg.created_at),
           attendance: stat(sg.groups.id),
         })),
       },

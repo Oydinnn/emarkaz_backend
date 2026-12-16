@@ -295,6 +295,8 @@ export class GroupsService {
         studentGroups: {
           where: { status: Status.active },
           select: {
+            created_at: true,
+            billing_from: true,
             students: {
               select: {
                 id: true,
@@ -364,7 +366,7 @@ export class GroupsService {
         max_student: group.max_student,
         description: group.description,
         teachers: group.groupTeachers?.map((gt) => gt.teacher) || [],
-        students: group.studentGroups?.map((sg) => sg.students) || [],
+        students: await this.withJoinInfo(group.studentGroups ?? []),
         course: group.courses, // {id, name, duration_month}
         course_duration_month: group.courses?.duration_month || 0,
         course_duration_hours: group.courses?.duration_hours || 0,
@@ -588,6 +590,33 @@ export class GroupsService {
     });
 
     return { success: true, message: "Guruh yangilandi" };
+  }
+
+  /**
+   * Talabalarga qo'shilgan sana ("YYYY-MM-DD", Toshkent), hisob boshlanadigan oy
+   * va qaysi guruhdan o'tkazilgani (o'tkazishda eski a'zolik left_at = yangi created_at).
+   */
+  private async withJoinInfo<T extends { id: number }>(
+    rows: { created_at: Date; billing_from: string | null; students: T }[],
+  ) {
+    const ids = rows.map((r) => r.students.id);
+    const left = ids.length
+      ? await this.prisma.studentGroup.findMany({
+          where: { student_id: { in: ids }, status: Status.inactive, left_at: { not: null } },
+          select: { student_id: true, left_at: true, groups: { select: { name: true } } },
+        })
+      : [];
+    return rows.map((r) => {
+      const from = left.find(
+        (l) => l.student_id === r.students.id && l.left_at!.getTime() === r.created_at.getTime(),
+      );
+      return {
+        ...r.students,
+        joined_at: tashkentDateKey(r.created_at),
+        billing_from: r.billing_from,
+        transferred_from: from?.groups.name ?? null,
+      };
+    });
   }
 
   /** Guruh arxivi: chiqarilgan talabalar */
@@ -1164,10 +1193,17 @@ export class GroupsService {
       // Arxivdagilar ham olinadi: faqat shu oyda belgisi bo'lsa ko'rsatiladi (pastda)
       this.prisma.studentGroup.findMany({
         where: { group_id: groupId, status: { in: [Status.active, Status.inactive] } },
-        select: { status: true, students: { select: { id: true, full_name: true } } },
+        select: {
+          status: true, created_at: true, billing_from: true,
+          students: { select: { id: true, full_name: true } },
+        },
       }),
     ]);
 
+    // Qo'shilgan sana va qaysi guruhdan o'tkazilgani (jurnalda ko'rsatiladi)
+    const joinInfo = new Map(
+      (await this.withJoinInfo(studentGroups)).map((s) => [s.id, s]),
+    );
     const archivedIds = new Set(
       studentGroups.filter((sg) => sg.status === Status.inactive).map((sg) => sg.students.id),
     );
@@ -1331,6 +1367,9 @@ export class GroupsService {
             id: s.id,
             full_name: s.full_name,
             archived,
+            joined_at: joinInfo.get(s.id)?.joined_at ?? null,
+            billing_from: joinInfo.get(s.id)?.billing_from ?? null,
+            transferred_from: joinInfo.get(s.id)?.transferred_from ?? null,
             records: monthRecords,
             excused: monthExcused,
             trial: monthTrial,
