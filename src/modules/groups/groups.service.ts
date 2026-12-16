@@ -937,23 +937,26 @@ export class GroupsService {
     const came = lesson.attendances.filter((a) => a.isPresent).sort(byName);
     const absent = lesson.attendances.filter((a) => !a.isPresent).sort(byName);
 
-    const cameText = came
-      .map((a) => {
-        const notes: string[] = [];
-        if (a.late_minutes) notes.push(`${a.late_minutes} daq. kech`);
-        if (a.is_trial) notes.push("probniy");
-        return tgEscape(a.students.full_name) + (notes.length ? ` (${notes.join(", ")})` : "");
-      })
-      .join(", ");
-    const absentText = absent
-      .map((a) => tgEscape(a.students.full_name) + (a.excused ? " (sababli)" : ""))
-      .join(", ");
+    // Har bir talaba alohida qatorda, raqam bilan
+    const cameLines = came.map((a, i) => {
+      const notes: string[] = [];
+      if (a.late_minutes) notes.push(`${a.late_minutes} daq. kech`);
+      if (a.is_trial) notes.push("probniy");
+      return `${i + 1}. ${tgEscape(a.students.full_name)}${notes.length ? ` — ${notes.join(", ")}` : ""}`;
+    });
+    const absentLines = absent.map(
+      (a, i) => `${i + 1}. ${tgEscape(a.students.full_name)}${a.excused ? " — sababli" : ""}`,
+    );
 
     const lines = [
       `📚 <b>${tgEscape(group.name)}</b> — ${d}.${m}.${y}, ${dayUz[weekDay]} ${timeForDay(group, weekDay)}`,
       ...(lesson.topic ? [`📝 Mavzu: ${tgEscape(lesson.topic)}`] : []),
-      `✅ Keldi (${came.length}): ${cameText || "—"}`,
-      `❌ Kelmadi (${absent.length}): ${absentText || "—"}`,
+      "",
+      `✅ <b>Keldi (${came.length}):</b>`,
+      ...(cameLines.length ? cameLines : ["—"]),
+      "",
+      `❌ <b>Kelmadi (${absent.length}):</b>`,
+      ...(absentLines.length ? absentLines : ["—"]),
     ];
     const html = lines.join("\n");
 
