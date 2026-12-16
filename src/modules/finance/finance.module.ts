@@ -8,5 +8,6 @@ import { FinanceService } from "./finance.service";
   imports: [PrismaModule],
   controllers: [FinanceController],
   providers: [FinanceService, BranchOwnerGuard],
+  exports: [FinanceService],
 })
 export class FinanceModule {}

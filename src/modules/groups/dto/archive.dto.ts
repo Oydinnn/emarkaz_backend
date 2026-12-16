@@ -1,5 +1,5 @@
-import { ApiPropertyOptional } from "@nestjs/swagger";
-import { IsBoolean, IsOptional, IsString, MaxLength } from "class-validator";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
+import { IsBoolean, IsInt, IsOptional, IsString, MaxLength } from "class-validator";
 
 
 export class ArchiveStudentDto {
@@ -29,4 +29,15 @@ export class TelegramChatDto {
   @IsString()
   @MaxLength(255)
   chat_title?: string | null;
+}
+
+export class TransferStudentDto {
+  @ApiProperty({ example: 3, description: "Yangi guruh id" })
+  @IsInt()
+  to_group_id: number;
+
+  @ApiPropertyOptional({ description: "Ogohlantirish (xona sig'imi va h.k.) bo'lsa ham o'tkazish" })
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
 }

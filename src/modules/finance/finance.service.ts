@@ -16,6 +16,10 @@ type Tx = Prisma.TransactionClient;
 
 const monthOf = (d: Date) => tashkentDateKey(d).slice(0, 7);
 const currentMonth = () => monthOf(new Date());
+const nextMonthOf = (m: string) => {
+  const [y, mm] = m.split("-").map(Number);
+  return mm === 12 ? `${y + 1}-01` : `${y}-${String(mm + 1).padStart(2, "0")}`;
+};
 /** @db.Date ustunini "YYYY-MM-DD" ga (UTC yarim tun, kun siljimaydi) */
 const toIso = (d: Date) => d.toISOString().slice(0, 10);
 /** Paket kurs hisob kaliti: 1 -> "P0001". Oylik kurs kaliti "YYYY-MM" bilan aralashmaydi. */
@@ -163,6 +167,11 @@ export class FinanceService {
       where: { student_id: studentId, group_id: groupId, students: { branch_id: branchId } },
     });
     if (!member) throw new BadRequestException("O'quvchi bu guruhda emas");
+    if (member.billing_from && month < member.billing_from) {
+      throw new BadRequestException(
+        `Talaba bu guruhga o'tkazilgan: hisob ${member.billing_from} oyidan boshlanadi (${month} eski guruhda)`,
+      );
+    }
 
     const price = Number(group.courses.price);
     const credit = await this.creditFor(tx, branchId, studentId, groupId, month);
@@ -345,7 +354,7 @@ export class FinanceService {
     const [memberships, ownCharges] = await Promise.all([
       db.studentGroup.findMany({
         where: { student_id: studentId, groups: { branch_id: branchId } },
-        select: { group_id: true, status: true, created_at: true },
+        select: { group_id: true, status: true, created_at: true, billing_from: true },
       }),
       db.studentCharge.findMany({
         where: { student_id: studentId, branch_id: branchId },
@@ -392,6 +401,7 @@ export class FinanceService {
       const months = new Set(ownCharges.filter((c) => c.group_id === g.id && !isPkgKey(c.month)).map((c) => c.month));
       let m = monthOf(g.start_date);
       if (member && monthOf(member.created_at) > m) m = monthOf(member.created_at);
+      if (member?.billing_from && member.billing_from > m) m = member.billing_from;
       for (let guard = 0; m <= thisMonth && guard < 120; guard++) {
         months.add(m);
         const [y, mm] = m.split("-").map(Number);
@@ -453,6 +463,144 @@ export class FinanceService {
     };
   }
 
+  // ───────── Talabani boshqa guruhga o'tkazish ─────────
+
+  /**
+   * O'tkazish rejasi (o'zgartirmaydi). Oylik kurslar:
+   * joriy oy eski guruhda qoladi, yangi guruhda hisob keyingi oydan;
+   * kelgusi oylarga oldindan to'langan pul yangi guruhning o'sha oylariga ko'chadi.
+   */
+  async transferPreview(studentId: number, fromGroupId: number, toGroupId: number) {
+    const branchId = currentBranchId();
+    const plan = await this.buildTransferPlan(this.prisma.$raw(), branchId, studentId, fromGroupId, toGroupId);
+    return { success: true, data: plan };
+  }
+
+  private async buildTransferPlan(tx: Tx, branchId: number, studentId: number, fromGroupId: number, toGroupId: number) {
+    if (fromGroupId === toGroupId) throw new BadRequestException("Talaba allaqachon shu guruhda");
+    const from = await this.loadGroup(tx, branchId, fromGroupId);
+    const to = await this.loadGroup(tx, branchId, toGroupId);
+    if (from.courses.billing_type !== to.courses.billing_type) {
+      throw new BadRequestException("Faqat bir xil turdagi kurslar o'rtasida o'tkazish mumkin (oylik → oylik, paket → paket)");
+    }
+    if (from.courses.billing_type === "PACKAGE") {
+      throw new BadRequestException("Paket kurslar o'rtasida o'tkazish keyingi bosqichda qo'shiladi");
+    }
+    const fromMember = await tx.studentGroup.findFirst({
+      where: { group_id: fromGroupId, student_id: studentId, status: "active", students: { branch_id: branchId } },
+      include: { students: { select: { full_name: true } } },
+    });
+    if (!fromMember) throw new NotFoundException("Talaba eski guruhda faol emas");
+    const toMember = await tx.studentGroup.findFirst({ where: { group_id: toGroupId, student_id: studentId } });
+    if (toMember?.status === "active") throw new ConflictException("Talaba yangi guruhda allaqachon bor");
+
+    const thisMonth = currentMonth();
+    let billingFrom = nextMonthOf(thisMonth);
+    if (monthOf(to.start_date) > billingFrom) billingFrom = monthOf(to.start_date);
+
+    // Kelgusi oylarga oldindan to'lovlar
+    const futureCharges = await tx.studentCharge.findMany({
+      where: { student_id: studentId, group_id: fromGroupId, month: { gt: thisMonth } },
+      include: { payments: { where: { cancelled_at: null }, orderBy: { id: "asc" } } },
+      orderBy: { month: "asc" },
+    });
+    const price = Number(to.courses.price);
+    const moves: { month: string; amount: number; payments: number[] }[] = [];
+    const problems: string[] = [];
+    for (const c of futureCharges) {
+      const amount = this.paidSum(c.payments);
+      if (amount <= 0) continue;
+      moves.push({ month: c.month, amount, payments: c.payments.map((p) => p.id) });
+      if (c.month < billingFrom) {
+        problems.push(`${c.month} uchun to'lov bor, lekin yangi guruh ${billingFrom} dan boshlanadi`);
+        continue;
+      }
+      // Yangi guruhda shu oy narxi (chegirma bilan) va oldin to'langani
+      const existing = await tx.studentCharge.findUnique({
+        where: { student_id_group_id_month: { student_id: studentId, group_id: toGroupId, month: c.month } },
+        include: { payments: { where: { cancelled_at: null } } },
+      });
+      const p = existing ? Number(existing.price) : price;
+      const disc = existing
+        ? Number(existing.discount_amount)
+        : (await this.discountFor(tx, studentId, toGroupId, c.month, p)).discount_amount;
+      const left = Math.max(0, p - disc - (existing ? Number(existing.credit_amount) : 0) - (existing ? this.paidSum(existing.payments) : 0));
+      if (amount > left) {
+        problems.push(`${c.month}: yangi guruhda to'lanishi kerak ${left}, ko'chiriladigan to'lov ${amount} (ortiqcha)`);
+      }
+    }
+
+    return {
+      student: { id: studentId, full_name: fromMember.students.full_name },
+      from: { id: from.id, name: from.name },
+      to: { id: to.id, name: to.name },
+      billing_type: from.courses.billing_type,
+      stays_month: thisMonth,
+      billing_from: billingFrom,
+      moves: moves.map(({ month, amount }) => ({ month, amount })),
+      problems,
+      _moves: moves,
+      _toMemberId: toMember?.id ?? null,
+      _fromMemberId: fromMember.id,
+    };
+  }
+
+  /** O'tkazish: bitta tranzaksiyada (arxiv, yangi a'zolik, to'lovlarni ko'chirish, audit) */
+  async transferStudent(studentId: number, fromGroupId: number, toGroupId: number, actor: Actor) {
+    const branchId = currentBranchId();
+    return this.transaction(branchId, async (tx) => {
+      const plan = await this.buildTransferPlan(tx, branchId, studentId, fromGroupId, toGroupId);
+      if (plan.problems.length) throw new BadRequestException(plan.problems.join("; "));
+      const now = new Date();
+
+      const fromBefore = await tx.studentGroup.findUnique({ where: { id: plan._fromMemberId } });
+      const fromAfter = await tx.studentGroup.update({
+        where: { id: plan._fromMemberId },
+        data: { status: "inactive", left_at: now, left_reason: `Boshqa guruhga o'tdi: ${plan.to.name}`, update_at: now },
+      });
+      const toData = {
+        status: "active" as const, left_at: null, left_reason: null, update_at: now,
+        created_at: now, billing_from: plan.billing_from, carry_lessons: null,
+      };
+      const toMember = plan._toMemberId
+        ? await tx.studentGroup.update({ where: { id: plan._toMemberId }, data: toData })
+        : await tx.studentGroup.create({ data: { ...toData, student_id: studentId, group_id: toGroupId } });
+
+      // Oldindan to'lovlar: eski to'lov bekor qilinadi, yangi guruhda shu summa bilan yoziladi
+      const moved: { month: string; amount: number }[] = [];
+      for (const mv of plan._moves) {
+        const target = await this.ensureCharge(tx, branchId, studentId, toGroupId, mv.month);
+        for (const pid of mv.payments) {
+          const old = await tx.payment.findUnique({ where: { id: pid } });
+          if (!old || old.cancelled_at) continue;
+          const cancelled = await tx.payment.update({
+            where: { id: pid },
+            data: { cancelled_at: now, cancelled_by: actor.id, cancel_reason: `Boshqa guruhga ko'chirildi: ${plan.to.name}` },
+          });
+          await this.audit(tx, branchId, actor, "payment.transfer_out", "Payment", pid, old, cancelled);
+          const created = await tx.payment.create({
+            data: {
+              branch_id: branchId, charge_id: target.id, amount: old.amount, method: old.method,
+              paid_at: old.paid_at, created_by: actor.id,
+              note: `"${plan.from.name}" guruhidan ko'chirildi${old.note ? ` — ${old.note}` : ""}`,
+            },
+          });
+          await this.audit(tx, branchId, actor, "payment.transfer_in", "Payment", created.id, null, created);
+        }
+        moved.push({ month: mv.month, amount: mv.amount });
+      }
+
+      await this.audit(tx, branchId, actor, "student.transfer", "StudentGroup", toMember.id, fromBefore, {
+        from: fromAfter, to: toMember, moved,
+      });
+      return {
+        success: true,
+        message: `${plan.student.full_name} "${plan.to.name}" guruhiga o'tkazildi`,
+        data: { billing_from: plan.billing_from, moved },
+      };
+    });
+  }
+
   async getCharges(groupId: number, month: string) {
     const branchId = currentBranchId();
     const db = this.prisma.$raw();
@@ -507,6 +655,8 @@ export class FinanceService {
       });
       for (const m of members) {
         if (monthOf(m.created_at) > month) continue;
+        // O'tkazilgan talaba: hisob billing_from oyidan (o'tkazilgan oy eski guruhda)
+        if (m.billing_from && m.billing_from > month) continue;
         const d = await this.discountFor(db, m.student_id, groupId, month, price);
         const cr = await this.creditFor(db, branchId, m.student_id, groupId, month);
         rows.push({
@@ -1088,6 +1238,13 @@ export class FinanceService {
         where: { group_id: group.id, status: "active", students: { status: "active", branch_id: branchId } },
       });
       const ids = new Set(members.filter((m) => monthOf(m.created_at) <= month).map((m) => m.student_id));
+      // O'tkazilgan talabalar: hisob billing_from oyidan boshlanadi
+      const billingFrom = new Map(
+        (await tx.studentGroup.findMany({
+          where: { group_id: group.id, billing_from: { not: null } },
+          select: { student_id: true, billing_from: true },
+        })).map((m) => [m.student_id, m.billing_from as string]),
+      );
 
       // Shu oyda darsga kelgan, lekin hozir guruhdan chiqqan talabalar ham hisoblanadi
       const b = monthBounds(month);
@@ -1107,6 +1264,8 @@ export class FinanceService {
       for (const p of present) ids.add(p.student_id);
 
       for (const studentId of ids) {
+        const from = billingFrom.get(studentId);
+        if (from && month < from) continue;
         await this.ensureCharge(tx, branchId, studentId, group.id, month);
       }
     }

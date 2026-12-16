@@ -274,6 +274,10 @@ model StudentGroup {
   /// Arxiv: guruhdan chiqarilgan sana va sababi (status = inactive)
   left_at     DateTime?
   left_reason String?
+  /// Boshqa guruhdan o'tkazilgan: oylik hisob shu oydan boshlanadi ("YYYY-MM")
+  billing_from  String?
+  /// Boshqa guruhdan o'tkazilgan (paket): eski paketdan qolgan darslar soni
+  carry_lessons Int?
 
   students Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
   groups   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)

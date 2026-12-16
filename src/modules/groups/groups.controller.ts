@@ -20,7 +20,7 @@ import { GroupStatus, Role } from "@prisma/client";
 import { ApiBearerAuth, ApiOperation, ApiQuery } from "@nestjs/swagger";
 import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
-import { ArchiveStudentDto, RestoreStudentDto, TelegramChatDto } from "./dto/archive.dto";
+import { ArchiveStudentDto, RestoreStudentDto, TelegramChatDto, TransferStudentDto } from "./dto/archive.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 
 @ApiBearerAuth()
@@ -172,6 +172,31 @@ export class GroupsController {
     @Req() req: any,
   ) {
     return this.groupService.restoreStudent(id, studentId, req.user, payload?.force === true);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — boshqa guruhga o'tkazish rejasi` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get(":id/students/:studentId/transfer-preview")
+  transferPreview(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("studentId", ParseIntPipe) studentId: number,
+    @Query("to_group_id", ParseIntPipe) toGroupId: number,
+  ) {
+    return this.groupService.transferPreview(id, studentId, toGroupId);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — talabani boshqa guruhga o'tkazish` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Post(":id/students/:studentId/transfer")
+  transferStudent(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("studentId", ParseIntPipe) studentId: number,
+    @Body() payload: TransferStudentDto,
+    @Req() req: any,
+  ) {
+    return this.groupService.transferStudent(id, studentId, payload.to_group_id, req.user, payload.force === true);
   }
 
   @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — bot qo'shilgan Telegram chatlari` })

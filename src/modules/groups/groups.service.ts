@@ -15,6 +15,7 @@ import { currentBranchId } from "src/common/tenant/tenant.context";
 import { assertWithinLessonTime, lessonDateValue, tashkentDateKey, timeForDay } from "src/common/utils/lesson-time";
 import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 import { TelegramService, tgEscape } from "src/common/telegram/telegram.service";
+import { FinanceService } from "../finance/finance.service";
 
 
 import { assertGroupRules, normalizeDayTimes } from "./group-checks";
@@ -24,6 +25,7 @@ export class GroupsService {
   constructor(
     private prisma: PrismaService,
     private telegram: TelegramService,
+    private finance: FinanceService,
   ) {}
 
 
@@ -630,6 +632,30 @@ export class GroupsService {
       });
     });
     return { success: true, message: "Talaba arxivga o'tkazildi" };
+  }
+
+  /** Boshqa guruhga o'tkazish rejasi (nima bo'lishini ko'rsatadi, o'zgartirmaydi) */
+  async transferPreview(groupId: number, studentId: number, toGroupId: number) {
+    return this.finance.transferPreview(studentId, groupId, toGroupId).then((r) => ({
+      ...r,
+      data: Object.fromEntries(Object.entries(r.data).filter(([k]) => !k.startsWith("_"))),
+    }));
+  }
+
+  /** Talabani boshqa guruhga o'tkazish (yangi guruhda jadval va joy tekshiriladi) */
+  async transferStudent(
+    groupId: number, studentId: number, toGroupId: number,
+    actor: { id: number; role: string }, force = false,
+  ) {
+    const active = await this.prisma.studentGroup.findMany({
+      where: { group_id: toGroupId, status: Status.active },
+      select: { student_id: true },
+    });
+    if (active.some((a) => a.student_id === studentId)) {
+      throw new ConflictException("Talaba yangi guruhda allaqachon bor");
+    }
+    await this.checkGroupChange(toGroupId, { students: [...active.map((a) => a.student_id), studentId], force } as UpdateGroupDto);
+    return this.finance.transferStudent(studentId, groupId, toGroupId, actor);
   }
 
   /** Arxivdagi talabani guruhga qaytarish (jadval va joy tekshiriladi) */
