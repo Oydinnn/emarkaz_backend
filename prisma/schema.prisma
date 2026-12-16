@@ -278,6 +278,8 @@ model StudentGroup {
   billing_from  String?
   /// Boshqa guruhdan o'tkazilgan (paket): eski paketdan qolgan darslar soni
   carry_lessons Int?
+  /// Olib o'tilgan darslar tegishli bo'lgan eski paket hisobi (StudentCharge.id)
+  carry_charge_id Int?
 
   students Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
   groups   Group   @relation(fields: [group_id], references: [id], onDelete: Cascade)

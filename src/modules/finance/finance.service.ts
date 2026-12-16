@@ -227,8 +227,30 @@ export class FinanceService {
    */
   private async packageUsage(tx: Tx, studentId: number, groupId: number, perPackage: number | null) {
     const n = perPackage && perPackage > 0 ? perPackage : 1;
-    const lessons = await this.packageLessons(tx, studentId, groupId);
-    return { lessons, used: lessons.length, perPackage: n, started: Math.ceil(lessons.length / n) };
+    const { own: lessons, carried, carry, carryChargeId } = await this.packageSplit(tx, studentId, groupId);
+    return {
+      lessons, used: lessons.length, perPackage: n, started: Math.ceil(lessons.length / n),
+      carried, carry, carryChargeId,
+    };
+  }
+
+  /**
+   * Boshqa guruhdan o'tkazilgan talaba: yangi guruhdagi birinchi `carry_lessons` ta dars
+   * eski guruhdagi paketga tegishli (carry_charge_id). Qolganlari shu guruh paketlariga.
+   */
+  private async packageSplit(tx: Tx, studentId: number, groupId: number) {
+    const all = await this.packageLessons(tx, studentId, groupId);
+    const member = await tx.studentGroup.findFirst({
+      where: { student_id: studentId, group_id: groupId },
+      select: { carry_lessons: true, carry_charge_id: true },
+    });
+    const carry = member?.carry_charge_id && member.carry_lessons ? member.carry_lessons : 0;
+    return {
+      carried: all.slice(0, carry),
+      own: all.slice(carry),
+      carry,
+      carryChargeId: carry ? member!.carry_charge_id : null,
+    };
   }
 
   /** n-paket hisobini topadi, yo'q bo'lsa kurs narxi va chegirma bilan yaratadi */
@@ -320,9 +342,22 @@ export class FinanceService {
       }
       const currentNo = Math.max(1, usage.started);
       const current = packages[currentNo - 1];
+      // O'tkazilgan talaba: eski paketdan olib o'tilgan darslar
+      let carryInfo: any = null;
+      if (usage.carry && usage.carryChargeId) {
+        const cc = await db.studentCharge.findUnique({
+          where: { id: usage.carryChargeId },
+          select: { month: true, group: { select: { name: true } } },
+        });
+        carryInfo = {
+          total: usage.carry, used: usage.carried.length,
+          from_group: cc?.group.name ?? null, from_key: cc?.month ?? null,
+        };
+      }
       data.push({
         student,
         archived: isArchived,
+        carry: carryInfo,
         per_package: usage.perPackage,
         used_total: usage.used,
         current_no: currentNo,
@@ -483,9 +518,6 @@ export class FinanceService {
     if (from.courses.billing_type !== to.courses.billing_type) {
       throw new BadRequestException("Faqat bir xil turdagi kurslar o'rtasida o'tkazish mumkin (oylik → oylik, paket → paket)");
     }
-    if (from.courses.billing_type === "PACKAGE") {
-      throw new BadRequestException("Paket kurslar o'rtasida o'tkazish keyingi bosqichda qo'shiladi");
-    }
     const fromMember = await tx.studentGroup.findFirst({
       where: { group_id: fromGroupId, student_id: studentId, status: "active", students: { branch_id: branchId } },
       include: { students: { select: { full_name: true } } },
@@ -493,6 +525,10 @@ export class FinanceService {
     if (!fromMember) throw new NotFoundException("Talaba eski guruhda faol emas");
     const toMember = await tx.studentGroup.findFirst({ where: { group_id: toGroupId, student_id: studentId } });
     if (toMember?.status === "active") throw new ConflictException("Talaba yangi guruhda allaqachon bor");
+
+    if (from.courses.billing_type === "PACKAGE") {
+      return this.buildPackageTransferPlan(tx, branchId, studentId, from, to, fromMember, toMember);
+    }
 
     const thisMonth = currentMonth();
     let billingFrom = nextMonthOf(thisMonth);
@@ -505,12 +541,12 @@ export class FinanceService {
       orderBy: { month: "asc" },
     });
     const price = Number(to.courses.price);
-    const moves: { month: string; amount: number; payments: number[] }[] = [];
+    const moves: { month: string; target: string; amount: number; payments: number[] }[] = [];
     const problems: string[] = [];
     for (const c of futureCharges) {
       const amount = this.paidSum(c.payments);
       if (amount <= 0) continue;
-      moves.push({ month: c.month, amount, payments: c.payments.map((p) => p.id) });
+      moves.push({ month: c.month, target: c.month, amount, payments: c.payments.map((p) => p.id) });
       if (c.month < billingFrom) {
         problems.push(`${c.month} uchun to'lov bor, lekin yangi guruh ${billingFrom} dan boshlanadi`);
         continue;
@@ -539,9 +575,74 @@ export class FinanceService {
       billing_from: billingFrom,
       moves: moves.map(({ month, amount }) => ({ month, amount })),
       problems,
+      package: null as null | { current_no: number; used: number; per: number; carry: number },
       _moves: moves,
       _toMemberId: toMember?.id ?? null,
       _fromMemberId: fromMember.id,
+      _carryNo: 0,
+    };
+  }
+
+  /**
+   * Paket kurslar: joriy paketdan qolgan darslar yangi guruhda davom etadi (carry),
+   * joriy paket to'lovi va qarzi eski guruhda qoladi.
+   * Hali boshlanmagan paketlarga oldindan to'lov yangi guruh paketlariga ko'chadi (P(k+1) -> P1).
+   */
+  private async buildPackageTransferPlan(
+    tx: Tx, branchId: number, studentId: number,
+    from: Awaited<ReturnType<FinanceService["loadGroup"]>>,
+    to: Awaited<ReturnType<FinanceService["loadGroup"]>>,
+    fromMember: { id: number; students: { full_name: string } },
+    toMember: { id: number } | null,
+  ) {
+    const usage = await this.packageUsage(tx, studentId, from.id, from.courses.package_lessons);
+    const n = usage.perPackage;
+    const k = usage.started; // joriy paket raqami (0 = hali boshlanmagan)
+    const usedInCurrent = k > 0 ? usage.used - (k - 1) * n : 0;
+    const carry = k > 0 ? n - usedInCurrent : 0;
+
+    const oldCharges = await tx.studentCharge.findMany({
+      where: { student_id: studentId, group_id: from.id, month: { startsWith: "P" } },
+      include: { payments: { where: { cancelled_at: null }, orderBy: { id: "asc" } } },
+      orderBy: { month: "asc" },
+    });
+    const price = Number(to.courses.price);
+    const moves: { month: string; target: string; amount: number; payments: number[] }[] = [];
+    const problems: string[] = [];
+    for (const c of oldCharges) {
+      const no = Number(c.month.slice(1));
+      const amount = this.paidSum(c.payments);
+      if (no <= k || amount <= 0) continue;
+      const target = pkgKey(no - k);
+      moves.push({ month: c.month, target, amount, payments: c.payments.map((p) => p.id) });
+      const existing = await tx.studentCharge.findUnique({
+        where: { student_id_group_id_month: { student_id: studentId, group_id: to.id, month: target } },
+        include: { payments: { where: { cancelled_at: null } } },
+      });
+      const p = existing ? Number(existing.price) : price;
+      const disc = existing
+        ? Number(existing.discount_amount)
+        : (await this.discountFor(tx, studentId, to.id, target, p)).discount_amount;
+      const left = Math.max(0, p - disc - (existing ? this.paidSum(existing.payments) : 0));
+      if (amount > left) {
+        problems.push(`${no}-paket to'lovi ${amount}, yangi guruhda ${no - k}-paket uchun to'lanishi kerak ${left} (ortiqcha)`);
+      }
+    }
+
+    return {
+      student: { id: studentId, full_name: fromMember.students.full_name },
+      from: { id: from.id, name: from.name },
+      to: { id: to.id, name: to.name },
+      billing_type: from.courses.billing_type,
+      stays_month: null as string | null,
+      billing_from: null as string | null,
+      moves: moves.map(({ month, target, amount }) => ({ month, target, amount })),
+      problems,
+      package: { current_no: k, used: usedInCurrent, per: n, carry },
+      _moves: moves,
+      _toMemberId: toMember?.id ?? null,
+      _fromMemberId: fromMember.id,
+      _carryNo: carry > 0 ? k : 0,
     };
   }
 
@@ -558,9 +659,15 @@ export class FinanceService {
         where: { id: plan._fromMemberId },
         data: { status: "inactive", left_at: now, left_reason: `Boshqa guruhga o'tdi: ${plan.to.name}`, update_at: now },
       });
+      // Paket: joriy paketdan qolgan darslar yangi guruhda davom etadi (eski paket hisobiga bog'lanadi)
+      const carryCharge = plan._carryNo
+        ? await this.ensurePackageCharge(tx, branchId, studentId, fromGroupId, plan._carryNo)
+        : null;
       const toData = {
         status: "active" as const, left_at: null, left_reason: null, update_at: now,
-        created_at: now, billing_from: plan.billing_from, carry_lessons: null,
+        created_at: now, billing_from: plan.billing_from,
+        carry_lessons: carryCharge ? plan.package!.carry : null,
+        carry_charge_id: carryCharge?.id ?? null,
       };
       const toMember = plan._toMemberId
         ? await tx.studentGroup.update({ where: { id: plan._toMemberId }, data: toData })
@@ -569,7 +676,9 @@ export class FinanceService {
       // Oldindan to'lovlar: eski to'lov bekor qilinadi, yangi guruhda shu summa bilan yoziladi
       const moved: { month: string; amount: number }[] = [];
       for (const mv of plan._moves) {
-        const target = await this.ensureCharge(tx, branchId, studentId, toGroupId, mv.month);
+        const target = plan.billing_type === "PACKAGE"
+          ? await this.ensurePackageCharge(tx, branchId, studentId, toGroupId, Number(mv.target.slice(1)))
+          : await this.ensureCharge(tx, branchId, studentId, toGroupId, mv.month);
         for (const pid of mv.payments) {
           const old = await tx.payment.findUnique({ where: { id: pid } });
           if (!old || old.cancelled_at) continue;
@@ -587,7 +696,7 @@ export class FinanceService {
           });
           await this.audit(tx, branchId, actor, "payment.transfer_in", "Payment", created.id, null, created);
         }
-        moved.push({ month: mv.month, amount: mv.amount });
+        moved.push({ month: mv.target, amount: mv.amount });
       }
 
       await this.audit(tx, branchId, actor, "student.transfer", "StudentGroup", toMember.id, fromBefore, {
@@ -996,10 +1105,22 @@ export class FinanceService {
     already: Map<number, number>,
     payrollMonths: Set<string>,
   ) {
+    // Boshqa guruhdan o'tkazilgan talabalar: ustoz guruhida eski paketdan olib o'tilgan darslar
+    const carriers = groupIds.length
+      ? await tx.studentGroup.findMany({
+          where: { group_id: { in: groupIds }, carry_charge_id: { not: null }, carry_lessons: { gt: 0 } },
+          select: { student_id: true, group_id: true, carry_charge_id: true, groups: { select: { name: true } } },
+        })
+      : [];
+
     const charges = await tx.studentCharge.findMany({
       where: {
         branch_id: branchId, month: { startsWith: "P" },
-        OR: [{ group_id: { in: groupIds } }, { id: { in: [...already.keys()] } }],
+        OR: [
+          { group_id: { in: groupIds } },
+          { id: { in: [...already.keys()] } },
+          { id: { in: carriers.map((c) => c.carry_charge_id as number) } },
+        ],
       },
       include: {
         student: { select: { full_name: true } },
@@ -1008,36 +1129,78 @@ export class FinanceService {
       orderBy: [{ group_id: "asc" }, { student_id: "asc" }, { month: "asc" }],
     });
 
+    // Har bir paket hisobiga bog'langan barcha "olib o'tilgan" a'zoliklar (ustoz guruhidan tashqari ham)
+    const allCarriers = charges.length
+      ? await tx.studentGroup.findMany({
+          where: { carry_charge_id: { in: charges.map((c) => c.id) }, carry_lessons: { gt: 0 } },
+          select: { student_id: true, group_id: true, carry_charge_id: true, groups: { select: { name: true } } },
+        })
+      : [];
+
     const b = monthBounds(month);
-    const lessonsCache = new Map<string, Awaited<ReturnType<FinanceService["packageLessons"]>>>();
+    const splitCache = new Map<string, Awaited<ReturnType<FinanceService["packageSplit"]>>>();
+    const split = async (studentId: number, groupId: number) => {
+      const key = `${studentId}:${groupId}`;
+      if (!splitCache.has(key)) splitCache.set(key, await this.packageSplit(tx, studentId, groupId));
+      return splitCache.get(key)!;
+    };
+    const countOf = (ls: { date: string; present: boolean }[]) => {
+      const present = ls.filter((l) => l.present);
+      return {
+        counted: present.filter((l) => l.date.slice(0, 7) === month || payrollMonths.has(l.date.slice(0, 7))).length,
+        inMonth: present.filter((l) => l.date >= b.first && l.date <= b.last).length,
+      };
+    };
+    const rateOf = (chargeId: number, groupId: number) => {
+      const current = rateByGroup.get(groupId);
+      return frozen.get(chargeId) ?? (current ? { type: current.type, value: Number(current.value) } : null);
+    };
+
     const items: any[] = [];
     for (const c of charges) {
-      const current = rateByGroup.get(c.group_id);
-      const rate = frozen.get(c.id) ?? (current ? { type: current.type, value: Number(current.value) } : null);
-      if (!rate) continue;
-
-      const key = `${c.student_id}:${c.group_id}`;
-      if (!lessonsCache.has(key)) lessonsCache.set(key, await this.packageLessons(tx, c.student_id, c.group_id));
       const per = c.group.courses.package_lessons && c.group.courses.package_lessons > 0 ? c.group.courses.package_lessons : 1;
       const no = Number(c.month.slice(1));
-      const inPkg = lessonsCache.get(key)!.slice((no - 1) * per, no * per).filter((l) => l.present);
-      const counted = inPkg.filter((l) => l.date.slice(0, 7) === month || payrollMonths.has(l.date.slice(0, 7))).length;
-      const inMonth = inPkg.filter((l) => l.date >= b.first && l.date <= b.last).length;
+      const pricing = {
+        price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary,
+        teacherAmount: c.discount_teacher_amount != null ? Number(c.discount_teacher_amount) : null,
+      };
 
-      const total = earned(
-        rate.type, rate.value,
-        {
-          price: Number(c.price), discount: Number(c.discount_amount), affectsSalary: c.discount_affects_salary,
-          teacherAmount: c.discount_teacher_amount != null ? Number(c.discount_teacher_amount) : null,
-        },
-        { attended: counted, planned: per },
+      // Manbalar: (1) paket o'z guruhida o'tilgan darslar; (2) boshqa guruhga olib o'tilgan darslar
+      const sources: { rate: { type: "FIXED" | "PERCENT"; value: number }; counted: number; inMonth: number; group: string; group_id: number }[] = [];
+      // O'z guruhi darslari: ustoz shu guruhda stavkaga ega bo'lsa (yoki tarixda shu guruh uchun yozilgan bo'lsa).
+      // Hisob faqat olib o'tilgan darslar orqali kelgan bo'lsa, eski guruh darslari bu ustozga hisoblanmaydi.
+      const linked = allCarriers.filter((x) => x.carry_charge_id === c.id && x.student_id === c.student_id);
+      const ownRate = rateByGroup.has(c.group_id) || (frozen.has(c.id) && !linked.length)
+        ? rateOf(c.id, c.group_id) : null;
+      if (ownRate) {
+        const own = (await split(c.student_id, c.group_id)).own;
+        sources.push({ rate: ownRate, ...countOf(own.slice((no - 1) * per, no * per)), group: c.group.name, group_id: c.group_id });
+      }
+      for (const cr of linked) {
+        // Ustoz hozir shu guruhda, yoki oldin shu hisob uchun faqat olib o'tilgan darslar bo'yicha haq olgan
+        const allowed = rateByGroup.has(cr.group_id) || (frozen.has(c.id) && !rateByGroup.has(c.group_id));
+        if (!allowed) continue;
+        const r = rateOf(c.id, cr.group_id);
+        if (!r) continue;
+        const carried = (await split(cr.student_id, cr.group_id)).carried;
+        sources.push({ rate: r, ...countOf(carried), group: cr.groups.name, group_id: cr.group_id });
+      }
+      if (!sources.length) continue;
+
+      const total = sources.reduce(
+        (s, src) => s + earned(src.rate.type, src.rate.value, pricing, { attended: src.counted, planned: per }),
+        0,
       );
       const amount = total - (already.get(c.id) ?? 0);
+      const inMonth = sources.reduce((s, src) => s + src.inMonth, 0);
       if (inMonth === 0 && amount === 0) continue;
+      // Ko'rsatish: darslar qaysi guruhda o'tilgan bo'lsa, o'sha guruh nomi
+      const shown = sources.find((src) => src.inMonth > 0) ?? sources[0];
       items.push({
-        charge_id: c.id, month: c.month, package_no: no, group_id: c.group_id, group: c.group.name,
+        charge_id: c.id, month: c.month, package_no: no, group_id: shown.group_id, group: shown.group,
         student: c.student.full_name, paid: null, attended: inMonth, planned: per,
-        rate_type: rate.type, rate_value: rate.value, amount,
+        carried_from: shown.group_id !== c.group_id ? c.group.name : null,
+        rate_type: shown.rate.type, rate_value: shown.rate.value, amount,
       });
     }
     return items;
