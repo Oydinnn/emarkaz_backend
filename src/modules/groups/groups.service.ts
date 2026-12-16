@@ -990,8 +990,8 @@ export class GroupsService {
       return { success: true, data: { enabled: false, current: group, chats: [] } };
     }
     try {
-      const chats = await this.telegram.recentChats();
-      return { success: true, data: { enabled: true, current: group, chats } };
+      const [chats, bot_username] = await Promise.all([this.telegram.recentChats(), this.telegram.botUsername()]);
+      return { success: true, data: { enabled: true, current: group, chats, bot_username } };
     } catch (e: any) {
       throw new BadRequestException(`Telegramdan chatlarni olib bo'lmadi: ${e?.message ?? e}`);
     }

@@ -10,6 +10,7 @@ export type TgChat = { id: string; title: string; type: string };
 @Injectable()
 export class TelegramService {
   private readonly logger = new Logger(TelegramService.name);
+  private username: string | null = null;
 
   get enabled() {
     return !!process.env.TELEGRAM_BOT_TOKEN;
@@ -51,6 +52,18 @@ export class TelegramService {
       if (String(e?.message).includes("message is not modified")) return;
       throw e;
     }
+  }
+
+  /** Bot nomi (masalan uquv_markaz_770_bot), yo'riqnoma uchun. Bir marta so'raladi */
+  async botUsername(): Promise<string | null> {
+    if (this.username) return this.username;
+    try {
+      const me = await this.call<{ username?: string }>("getMe", {});
+      this.username = me.username ?? null;
+    } catch (e) {
+      this.log(e, "getMe");
+    }
+    return this.username;
   }
 
   /** Bot qo'shilgan guruh chatlari (oxirgi 24 soatdagi yangilanishlardan) */
