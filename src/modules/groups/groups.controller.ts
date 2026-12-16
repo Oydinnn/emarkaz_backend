@@ -20,7 +20,7 @@ import { GroupStatus, Role } from "@prisma/client";
 import { ApiBearerAuth, ApiOperation, ApiQuery } from "@nestjs/swagger";
 import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
-import { ArchiveStudentDto, RestoreStudentDto } from "./dto/archive.dto";
+import { ArchiveStudentDto, RestoreStudentDto, TelegramChatDto } from "./dto/archive.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 
 @ApiBearerAuth()
@@ -172,6 +172,22 @@ export class GroupsController {
     @Req() req: any,
   ) {
     return this.groupService.restoreStudent(id, studentId, req.user, payload?.force === true);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — bot qo'shilgan Telegram chatlari` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get(":id/telegram/chats")
+  getTelegramChats(@Param("id", ParseIntPipe) id: number) {
+    return this.groupService.getTelegramChats(id);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — guruhga Telegram chatni ulash/uzish` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Patch(":id/telegram")
+  setTelegramChat(@Param("id", ParseIntPipe) id: number, @Body() payload: TelegramChatDto) {
+    return this.groupService.setTelegramChat(id, payload.chat_id ?? null, payload.chat_title ?? null);
   }
 
   // ── DELETE ──────────────────────────────────────────────

@@ -12,15 +12,19 @@ import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
-import { assertWithinLessonTime, lessonDateValue, tashkentDateKey } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, lessonDateValue, tashkentDateKey, timeForDay } from "src/common/utils/lesson-time";
 import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
+import { TelegramService, tgEscape } from "src/common/telegram/telegram.service";
 
 
 import { assertGroupRules, normalizeDayTimes } from "./group-checks";
 
 @Injectable()
 export class GroupsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private telegram: TelegramService,
+  ) {}
 
 
   async getLessonsByGroupId(groupId: number, userId: number) {
@@ -855,30 +859,150 @@ export class GroupsService {
               },
             });
 
-        // Faqat yuborilgan o'quvchilarning yozuvi almashtiriladi
-        if (ids.length) {
-          await tx.attendance.deleteMany({
-            where: { lesson_id: lesson.id, student_id: { in: ids } },
-          });
-          await tx.attendance.createMany({
-            data: attendances.map((a) => ({
+        // Faqat yuborilgan o'quvchilarning yozuvi yangilanadi (o'chirilmaydi):
+        // probniy (P) va sababli (S) belgilari saqlanib qoladi.
+        // Kelgan bo'lsa "sababli" olinadi, kelmagan bo'lsa "probniy" va kech daqiqa olinadi.
+        for (const a of attendances) {
+          const late = a.isPresent && a.late_minutes ? a.late_minutes : null;
+          await tx.attendance.upsert({
+            where: { lesson_id_student_id: { lesson_id: lesson.id, student_id: a.student_id } },
+            update: {
+              ...author,
+              isPresent: a.isPresent,
+              late_minutes: late,
+              ...(a.isPresent ? { excused: false } : { is_trial: false }),
+            },
+            create: {
               ...author,
               lesson_id: lesson.id,
               student_id: a.student_id,
               isPresent: a.isPresent,
+              late_minutes: late,
               created_at: startOfDay,
-            })),
+            },
           });
         }
         return !existing;
       }),
     );
 
+    const telegram = await this.sendLessonToTelegram(groupId, dateKey);
     const result = await this.getLessonByDate(groupId, dateKey);
     return {
       ...result,
+      telegram,
       message: isNew ? "Dars muvaffaqiyatli yaratildi" : "Dars yangilandi",
     };
+  }
+
+  /**
+   * Yo'qlamani guruhning Telegram chatiga yuboradi.
+   * Birinchi saqlashda yangi xabar, keyingilarida o'sha xabar tahrirlanadi.
+   * Xato bo'lsa yo'qlama baribir saqlangan bo'ladi, faqat holat qaytadi.
+   */
+  private async sendLessonToTelegram(
+    groupId: number,
+    dateKey: string,
+  ): Promise<{ status: "off" | "sent" | "edited" | "failed"; error?: string }> {
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId },
+      select: { name: true, start_time: true, day_times: true, tg_chat_id: true },
+    });
+    if (!group?.tg_chat_id || !this.telegram.enabled) return { status: "off" };
+
+    const lesson = await this.prisma.lesson.findFirst({
+      where: { group_id: groupId, lesson_date: lessonDateValue(dateKey) },
+      select: {
+        id: true, topic: true, tg_message_id: true,
+        attendances: {
+          select: {
+            isPresent: true, excused: true, is_trial: true, late_minutes: true,
+            students: { select: { full_name: true } },
+          },
+        },
+      },
+    });
+    if (!lesson) return { status: "off" };
+
+    const [y, m, d] = dateKey.split("-");
+    const weekDay = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"][
+      new Date(`${dateKey}T12:00:00Z`).getUTCDay()
+    ];
+    const dayUz: Record<string, string> = {
+      MONDAY: "Dush", TUESDAY: "Sesh", WEDNESDAY: "Chor", THURSDAY: "Pay",
+      FRIDAY: "Jum", SATURDAY: "Shan", SUNDAY: "Yak",
+    };
+    const byName = (a: { students: { full_name: string } }, b: { students: { full_name: string } }) =>
+      a.students.full_name.localeCompare(b.students.full_name);
+    const came = lesson.attendances.filter((a) => a.isPresent).sort(byName);
+    const absent = lesson.attendances.filter((a) => !a.isPresent).sort(byName);
+
+    const cameText = came
+      .map((a) => {
+        const notes: string[] = [];
+        if (a.late_minutes) notes.push(`${a.late_minutes} daq. kech`);
+        if (a.is_trial) notes.push("probniy");
+        return tgEscape(a.students.full_name) + (notes.length ? ` (${notes.join(", ")})` : "");
+      })
+      .join(", ");
+    const absentText = absent
+      .map((a) => tgEscape(a.students.full_name) + (a.excused ? " (sababli)" : ""))
+      .join(", ");
+
+    const lines = [
+      `📚 <b>${tgEscape(group.name)}</b> — ${d}.${m}.${y}, ${dayUz[weekDay]} ${timeForDay(group, weekDay)}`,
+      ...(lesson.topic ? [`📝 Mavzu: ${tgEscape(lesson.topic)}`] : []),
+      `✅ Keldi (${came.length}): ${cameText || "—"}`,
+      `❌ Kelmadi (${absent.length}): ${absentText || "—"}`,
+    ];
+    const html = lines.join("\n");
+
+    try {
+      if (lesson.tg_message_id) {
+        try {
+          await this.telegram.editMessage(group.tg_chat_id, lesson.tg_message_id, html);
+          return { status: "edited" };
+        } catch (e) {
+          // Eski xabar o'chirilgan bo'lsa yangisi yuboriladi
+          this.telegram.log(e, `edit lesson ${lesson.id}`);
+        }
+      }
+      const messageId = await this.telegram.sendMessage(group.tg_chat_id, html);
+      await this.prisma.lesson.update({ where: { id: lesson.id }, data: { tg_message_id: messageId } });
+      return { status: "sent" };
+    } catch (e: any) {
+      this.telegram.log(e, `send lesson ${lesson.id}`);
+      return { status: "failed", error: e?.message ?? "Telegram xatosi" };
+    }
+  }
+
+  /** Bot qo'shilgan Telegram guruh chatlari (tanlash uchun) va hozirgi ulangan chat */
+  async getTelegramChats(groupId: number) {
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId },
+      select: { tg_chat_id: true, tg_chat_title: true },
+    });
+    if (!group) throw new NotFoundException("Bunday guruh topilmadi.");
+    if (!this.telegram.enabled) {
+      return { success: true, data: { enabled: false, current: group, chats: [] } };
+    }
+    try {
+      const chats = await this.telegram.recentChats();
+      return { success: true, data: { enabled: true, current: group, chats } };
+    } catch (e: any) {
+      throw new BadRequestException(`Telegramdan chatlarni olib bo'lmadi: ${e?.message ?? e}`);
+    }
+  }
+
+  /** Guruhga Telegram chatini ulash yoki uzish (chat_id = null) */
+  async setTelegramChat(groupId: number, chatId: string | null, chatTitle?: string | null) {
+    const group = await this.prisma.group.findFirst({ where: { id: groupId }, select: { id: true } });
+    if (!group) throw new NotFoundException("Bunday guruh topilmadi.");
+    await this.prisma.group.update({
+      where: { id: groupId },
+      data: { tg_chat_id: chatId || null, tg_chat_title: chatId ? chatTitle || chatId : null },
+    });
+    return { success: true, message: chatId ? "Telegram chat ulandi" : "Telegram chat uzildi" };
   }
 
   // Sana har doim Asia/Tashkent bo'yicha (server vaqt zonasiga bog'liq emas)
@@ -947,13 +1071,14 @@ export class GroupsService {
       },
     });
     const students = groupStudents.map((el) => el.students);
-    const attMap = new Map(attendances.map((a) => [a.student_id, a.isPresent]));
+    const attMap = new Map(attendances.map((a) => [a.student_id, a]));
 
     const attendanceList = students.map((student) => ({
       student_id: student.id,
       full_name: student.full_name,
       photo: student.photo,
-      isPresent: !!attMap.get(student.id),
+      isPresent: !!attMap.get(student.id)?.isPresent,
+      late_minutes: attMap.get(student.id)?.late_minutes ?? null,
     }));
 
     return {

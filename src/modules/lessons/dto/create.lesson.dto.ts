@@ -1,7 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import {
   IsBoolean,
+  IsInt,
   IsNumber,
+  Max,
+  Min,
   IsOptional,
   IsString,
   ValidateNested,
@@ -16,6 +19,13 @@ export class AttendanceDto {
   @ApiProperty()
   @IsBoolean()
   isPresent: boolean;
+
+  @ApiPropertyOptional({ description: "Kech kelgan daqiqalar (faqat kelganda)" })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(600)
+  late_minutes?: number | null;
 }
 
 export class CreateLessonDto {

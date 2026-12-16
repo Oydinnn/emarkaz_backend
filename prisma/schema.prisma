@@ -224,6 +224,9 @@ model Group {
   start_time  String
   /// Kunlarga qarab boshqa vaqt: {"SUNDAY":"15:00"}. Yo'q kunlar start_time da o'tadi
   day_times   Json?
+  /// Yo'qlama yuboriladigan Telegram guruh chati
+  tg_chat_id    String?
+  tg_chat_title String?
   max_student Int
   status      GroupStatus @default(active)
   created_at  DateTime    @default(now())
@@ -287,6 +290,8 @@ model Lesson {
   description String?
   /// Dars kuni (Asia/Tashkent bo'yicha). Bir guruhda bir kunga bitta dars.
   lesson_date DateTime @db.Date
+  /// Telegramga yuborilgan yo'qlama xabari (qayta saqlansa tahrirlanadi)
+  tg_message_id Int?
   status      Status   @default(active)
   created_at  DateTime @default(now())
   update_at   DateTime @updatedAt
@@ -312,6 +317,8 @@ model Attendance {
   excused    Boolean  @default(false)
   /// Probniy (sinov) dars: bepul, ustozga pul yozilmaydi, paketdan ayrilmaydi. Faqat kelganda
   is_trial   Boolean  @default(false)
+  /// Kech kelgan bo'lsa necha daqiqa (faqat kelganda)
+  late_minutes Int?
   created_at DateTime @default(now())
   update_at  DateTime @updatedAt
 
