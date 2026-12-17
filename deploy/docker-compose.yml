@@ -1,0 +1,50 @@
+# EduCRM (markaz uchun) — /opt/educrm-770 papkasida ishlaydi.
+# Eski (rezyume) EduCRM konteynerlariga tegmaydi: nomlar, tarmoq va baza alohida.
+name: crm770
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: crm770_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: edu_crm
+      TZ: Asia/Tashkent
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d edu_crm"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    container_name: crm770_redis
+    restart: always
+
+  backend:
+    build: ./backend
+    container_name: crm770_backend
+    restart: always
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://crm:${DB_PASSWORD}@db:5432/edu_crm
+      REDIS_HOST: redis
+      PORT: "3000"
+      TZ: Asia/Tashkent
+    # Faqat server ichida ochiq: tashqaridan Nginx (HTTPS) orqali kiriladi
+    ports:
+      - "127.0.0.1:3010:3000"
+    volumes:
+      - ./uploads:/app/src/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+volumes:
+  pgdata:
