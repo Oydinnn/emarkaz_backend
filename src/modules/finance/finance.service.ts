@@ -3,7 +3,7 @@ import {
 } from "@nestjs/common";
 import { Prisma, Role } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
-import { currentBranchId } from "src/common/tenant/tenant.context";
+import { currentBranchId, tenantStorage } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
 import { TelegramNotifyService, money, periodLabel } from "src/common/telegram/telegram-notify.service";
@@ -873,6 +873,152 @@ export class FinanceService {
       ].join("\n"),
       true,
     );
+  }
+
+  // ───────── Avtomatik eslatmalar (har kuni 10:00, ReminderScheduler) ─────────
+
+  /**
+   * date (Toshkent sanasi) bo'yicha kimga eslatma ketishi kerak:
+   *  - oylik: oyning oxirgi darsi kuni -> keyingi oy to'lovi (MONTH_BEFORE);
+   *  - oylik: oyning birinchi darsi kuni, shu oy to'lanmagan bo'lsa (MONTH_DUE);
+   *  - paket: joriy paketdan 1 dars qolganda, keyingi paket to'lanmagan bo'lsa (PACKAGE_LAST).
+   * Har bir (kind, key) bitta chatga faqat bir marta yuboriladi (TgNotification).
+   * branchIds berilmasa: hamma faol filiallar. dryRun: yubormaydi, faqat ro'yxat.
+   */
+  async runReminders(date: string, dryRun = false, branchIds?: number[]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException("Sana YYYY-MM-DD formatida bo'lishi kerak");
+    const db = this.prisma.$raw();
+    const ids = branchIds ?? (await db.branch.findMany({ where: { status: "active" }, select: { id: true } })).map((b) => b.id);
+    const items: any[] = [];
+    for (const branchId of ids) {
+      const found = await tenantStorage.run({ tenant: { mode: "branch", branchId } }, () =>
+        this.branchReminders(branchId, date),
+      );
+      items.push(...found);
+    }
+    let sent = 0;
+    if (!dryRun) {
+      for (const it of items) {
+        const res = await this.notify.sendToStudent(it.student_id, it.kind, it.key, (greet) => this.reminderText(greet, it), true);
+        it.sent = res.sent;
+        it.skipped = res.skipped;
+        sent += res.sent;
+      }
+    }
+    return {
+      success: true,
+      data: { date, dry_run: dryRun, count: items.length, sent, items },
+    };
+  }
+
+  private reminderText(greet: string, it: any) {
+    const who = `<b>${tgEscape(it.student)}</b>`;
+    const where = `"${tgEscape(it.group)}" (${tgEscape(it.course)})`;
+    const end = "Iltimos, qulay vaqtda to'lab qo'ysangiz. Rahmat! 🌸";
+    if (it.kind === "MONTH_BEFORE") {
+      return [
+        `${greet} 😊`, "",
+        `${who} uchun ${where} guruhida <b>${periodLabel(it.period)}</b> oyi to'lov vaqti yaqinlashdi.`,
+        `To'lov summasi: <b>${money(it.amount)}</b>`, "", end,
+      ].join("\n");
+    }
+    if (it.kind === "MONTH_DUE") {
+      return [
+        greet, "",
+        `${who} uchun ${where} guruhida <b>${periodLabel(it.period)}</b> oyi darslari boshlandi.`,
+        `Shu oy uchun to'lanishi kerak: <b>${money(it.amount)}</b>`, "",
+        "Iltimos, imkon qadar tezroq to'lab qo'ysangiz. Rahmat! 🌸",
+      ].join("\n");
+    }
+    return [
+      `${greet} 😊`, "",
+      `${who}ning ${where} guruhidagi joriy paketidan <b>1 ta dars</b> qoldi.`,
+      `Keyingi ${periodLabel(it.period)} to'lovi: <b>${money(it.amount)}</b>`, "",
+      "Darslar uzilmasligi uchun qulay vaqtda to'lab qo'ysangiz. Rahmat! 🌸",
+    ].join("\n");
+  }
+
+  /** Bitta filial: eslatma kerak bo'lgan talabalar (faqat botga ulanganlar) */
+  private async branchReminders(branchId: number, date: string) {
+    const db = this.prisma.$raw();
+    const contacts = await db.tgContact.findMany({ where: { branch_id: branchId }, select: { student_id: true } });
+    const linked = new Set(contacts.map((c) => c.student_id));
+    const items: any[] = [];
+    if (!linked.size) return items;
+
+    const groups = await db.group.findMany({
+      where: { branch_id: branchId, status: "active" },
+      include: { courses: { select: { name: true, billing_type: true, price: true } } },
+      orderBy: { id: "asc" },
+    });
+    const month = date.slice(0, 7);
+    for (const g of groups) {
+      const base = { group_id: g.id, group: g.name, course: g.courses.name };
+
+      if (g.courses.billing_type === "PACKAGE") {
+        const rows = (await this.getPackages(g.id)).data;
+        for (const r of rows) {
+          if (r.archived || !linked.has(r.student.id)) continue;
+          let left: number;
+          let nextNo: number;
+          if (r.carry && r.carry.used < r.carry.total) {
+            left = r.carry.total - r.carry.used;
+            nextNo = 1;
+          } else if (r.current_started) {
+            left = r.current_left;
+            nextNo = r.current_no + 1;
+          } else continue;
+          if (left !== 1) continue;
+          const key = pkgKey(nextNo);
+          const next = r.packages.find((p: any) => p.no === nextNo);
+          let amount: number;
+          if (next) amount = Math.max(0, next.due - next.paid);
+          else {
+            const price = Number(g.courses.price);
+            amount = Math.max(0, price - (await this.discountFor(db, r.student.id, g.id, key, price)).discount_amount);
+          }
+          if (amount <= 0) continue;
+          items.push({
+            ...base, kind: "PACKAGE_LAST", key: `${g.id}:${key}`, period: key,
+            student_id: r.student.id, student: r.student.full_name, amount,
+          });
+        }
+        continue;
+      }
+
+      // Oylik: shu oydagi dars kunlari (boshlanishdan oldingi va bekor qilingan kunlarsiz)
+      const b = monthBounds(month);
+      const cancels = await db.lessonCancel.findMany({
+        where: { group_id: g.id, date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) } },
+        select: { date: true },
+      });
+      const cancelled = new Set(cancels.map((c) => toIso(c.date)));
+      const start = toIso(g.start_date);
+      const days: string[] = [];
+      for (let d = 1; d <= b.days; d++) {
+        const iso = `${month}-${String(d).padStart(2, "0")}`;
+        const wd = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"][
+          new Date(`${iso}T00:00:00.000Z`).getUTCDay()
+        ];
+        if (g.week_day.includes(wd) && iso >= start && !cancelled.has(iso)) days.push(iso);
+      }
+      if (!days.length) continue;
+
+      const checks: { kind: string; period: string }[] = [];
+      if (date === days[0]) checks.push({ kind: "MONTH_DUE", period: month });
+      if (date === days[days.length - 1]) checks.push({ kind: "MONTH_BEFORE", period: nextMonthOf(month) });
+      for (const c of checks) {
+        const rows = (await this.getCharges(g.id, c.period)).data;
+        for (const r of rows) {
+          if (r.archived || !linked.has(r.student.id) || !(r.debt > 0)) continue;
+          items.push({
+            ...base, kind: c.kind, key: `${g.id}:${c.period}`, period: c.period,
+            student_id: r.student.id, student: r.student.full_name, amount: r.debt,
+          });
+        }
+      }
+    }
+    return items;
   }
 
   /**

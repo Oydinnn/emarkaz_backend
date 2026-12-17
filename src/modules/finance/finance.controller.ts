@@ -8,6 +8,8 @@ import { RolesGuard } from "src/common/guards/role.guard";
 import { BranchOwnerGuard } from "src/common/guards/branch-owner.guard";
 import { Roles } from "src/common/decorators/role";
 import { FinanceService } from "./finance.service";
+import { currentBranchId } from "src/common/tenant/tenant.context";
+import { tashkentDateKey } from "src/common/utils/lesson-time";
 import {
   ApprovePayrollDto, CancelDto, ChargesQueryDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto,
   GroupQueryDto, LessonCancelQueryDto, MonthQueryDto, SetExcusedDto, SetRateDto, SetTrialDto,
@@ -106,6 +108,20 @@ export class FinanceController {
   @Put("rates")
   setRate(@Body() dto: SetRateDto, @Req() req) {
     return this.service.setRate(dto, req.user);
+  }
+
+  /**
+   * Avtomatik eslatmalarni tekshirish (shu filial). dry_run=true (standart): faqat ro'yxat, yubormaydi.
+   * date: YYYY-MM-DD (standart: bugun). Har kuni 10:00 da o'zi ishlaydi.
+   */
+  @UseGuards(BranchOwnerGuard)
+  @Post("reminders/run")
+  runReminders(@Query("date") date?: string, @Query("dry_run") dryRun?: string) {
+    return this.service.runReminders(
+      date || tashkentDateKey(new Date()),
+      dryRun !== "false",
+      [currentBranchId()],
+    );
   }
 
   /** "Eslatma yuborish": talaba va ota-onasiga joriy qarz haqida Telegram xabar */
