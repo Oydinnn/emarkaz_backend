@@ -108,6 +108,12 @@ export class FinanceController {
     return this.service.setRate(dto, req.user);
   }
 
+  /** "Eslatma yuborish": talaba va ota-onasiga joriy qarz haqida Telegram xabar */
+  @Post("students/:id/remind")
+  remindStudent(@Param("id", ParseIntPipe) id: number) {
+    return this.service.remindStudent(id);
+  }
+
   /** Talabaning umumiy hisobi (barcha guruhlar, oylar/paketlar, to'lovlar) */
   @Get("students/:id/balance")
   getStudentBalance(@Param("id", ParseIntPipe) id: number) {

@@ -6,6 +6,8 @@ import { PrismaService } from "src/core/database/prisma.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
+import { TelegramNotifyService, money, periodLabel } from "src/common/telegram/telegram-notify.service";
+import { tgEscape } from "src/common/telegram/telegram.service";
 import {
   ApprovePayrollDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto, SetExcusedDto, SetRateDto,
   SetTrialDto,
@@ -37,7 +39,7 @@ const activeDiscountWhere = (month: string) => ({
  */
 @Injectable()
 export class FinanceService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private notify: TelegramNotifyService) {}
 
   /** Bir filialdagi pul amallari navbat bilan bajariladi (parallel to'lov yoki tasdiqlash buzmasin) */
   private transaction<T>(branchId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
@@ -66,7 +68,7 @@ export class FinanceService {
   private async loadGroup(tx: Tx, branchId: number, groupId: number) {
     const group = await tx.group.findFirst({
       where: { id: groupId, branch_id: branchId },
-      include: { courses: { select: { price: true, billing_type: true, package_lessons: true } } },
+      include: { courses: { select: { name: true, price: true, billing_type: true, package_lessons: true } } },
     });
     if (!group) throw new NotFoundException("Guruh topilmadi");
     return group;
@@ -369,7 +371,8 @@ export class FinanceService {
       });
     }
     data.sort((a, b) => a.student.full_name.localeCompare(b.student.full_name));
-    return { success: true, data };
+    const linked = await this.notify.linkedStudentIds(data.map((r) => r.student.id));
+    return { success: true, data: data.map((r) => ({ ...r, tg_linked: linked.has(r.student.id) })) };
   }
 
   /**
@@ -782,6 +785,7 @@ export class FinanceService {
       db,
       rows.filter((r) => archived.has(r.student.id)).map((r) => ({ student_id: r.student.id, group_id: groupId, month })),
     );
+    const linked = await this.notify.linkedStudentIds(rows.map((r) => r.student.id));
     return {
       success: true,
       data: rows
@@ -789,7 +793,7 @@ export class FinanceService {
         .map((r) => {
           const due = Math.max(0, r.price - r.discount - r.credit);
           return {
-            ...r, archived: archived.has(r.student.id),
+            ...r, archived: archived.has(r.student.id), tg_linked: linked.has(r.student.id),
             due, debt: Math.max(0, due - r.paid), overpaid: Math.max(0, r.paid - due),
           };
         })
@@ -804,7 +808,7 @@ export class FinanceService {
       throw new BadRequestException("To'lov sanasi kelajakda bo'lishi mumkin emas");
     }
 
-    return this.transaction(branchId, async (tx) => {
+    const result = await this.transaction(branchId, async (tx) => {
       const group = await this.loadGroup(tx, branchId, dto.group_id);
       let charge;
       if (group.courses.billing_type === "PACKAGE") {
@@ -833,8 +837,79 @@ export class FinanceService {
         },
       });
       await this.audit(tx, branchId, actor, "payment.create", "Payment", payment.id, null, payment);
-      return { success: true, message: "To'lov saqlandi", data: payment };
+      return {
+        response: { success: true, message: "To'lov saqlandi", data: payment },
+        info: {
+          paymentId: payment.id, studentId: dto.student_id, group: group.name, course: group.courses.name,
+          key: charge.month, amount: dto.amount, left: Math.max(0, debt - dto.amount),
+        },
+      };
     });
+
+    // Ota-onaga xabar: javobni kutib turmaydi (Telegram sekin bo'lsa ham to'lov darhol saqlanadi)
+    void this.paymentNotice(result.info).catch(() => undefined);
+    return result.response;
+  }
+
+  /** To'lov qabul qilindi: talaba va ota-onasiga (botga ulanganlarga) xabar */
+  private async paymentNotice(i: {
+    paymentId: number; studentId: number; group: string; course: string; key: string; amount: number; left: number;
+  }) {
+    const student = await this.prisma.$raw().student.findUnique({
+      where: { id: i.studentId }, select: { full_name: true },
+    });
+    if (!student) return;
+    await this.notify.sendToStudent(i.studentId, "PAYMENT", String(i.paymentId), (greet) =>
+      [
+        `${greet} 😊`,
+        "",
+        `<b>${tgEscape(student.full_name)}</b> uchun to'lov qabul qilindi:`,
+        `• Kurs: ${tgEscape(i.course)} ("${tgEscape(i.group)}" guruhi)`,
+        `• Davr: ${periodLabel(i.key)}`,
+        `• Summa: <b>${money(i.amount)}</b>`,
+        i.left > 0 ? `• Shu davr bo'yicha qolgan: ${money(i.left)}` : "✅ Shu davr uchun to'lov to'liq.",
+        "",
+        "Ishonchingiz uchun rahmat! 🌸",
+      ].join("\n"),
+      true,
+    );
+  }
+
+  /**
+   * Admin "Eslatma yuborish" tugmasi: joriy qarzlar ro'yxati bilan xushmuomala xabar.
+   * Faqat boshlangan oy/paketlar qarzi (kelgusi oy va boshlanmagan paket qarz emas).
+   */
+  async remindStudent(studentId: number) {
+    const balance = await this.getStudentBalance(studentId);
+    const lines: string[] = [];
+    let total = 0;
+    for (const g of balance.data.groups) {
+      for (const r of [...g.months, ...g.packages]) {
+        if (!(r.debt > 0)) continue;
+        total += r.debt;
+        lines.push(`• "${tgEscape(g.group.name)}" (${tgEscape(g.group.course)}) — ${periodLabel(r.month ?? r.key)}: ${money(r.debt)}`);
+      }
+    }
+    if (total <= 0) throw new BadRequestException("Bu talabada qarzdorlik yo'q");
+    const name = balance.data.student.full_name;
+    const res = await this.notify.sendToStudent(studentId, "MANUAL", new Date().toISOString(), (greet) =>
+      [
+        greet,
+        "",
+        `<b>${tgEscape(name)}</b> bo'yicha to'lovni eslatib o'tmoqchimiz:`,
+        ...lines,
+        lines.length > 1 ? `Jami: <b>${money(total)}</b>` : "",
+        "",
+        "Iltimos, qulay vaqtda to'lab qo'ysangiz. Rahmat! 🌸",
+      ].filter((l, idx, arr) => !(l === "" && arr[idx - 1] === "")).join("\n"),
+    );
+    if (!res.contacts) throw new BadRequestException("Talaba yoki ota-onasi Telegram botga ulanmagan");
+    if (!res.sent) throw new BadRequestException("Xabar yuborilmadi (Telegram xatosi). Keyinroq urinib ko'ring");
+    return {
+      success: true,
+      message: `Eslatma yuborildi: ${res.sent} ta`,
+      data: { ...res, total },
+    };
   }
 
   async cancelPayment(id: number, reason: string, actor: Actor) {
