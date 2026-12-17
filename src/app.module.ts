@@ -27,9 +27,11 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LessonPlanModule } from './modules/lesson-plan/lesson-plan.module';
 
 import { FinanceModule } from './modules/finance/finance.module';
+import { TelegramModule } from './common/telegram/telegram.module';
 
 @Module({
   imports: [
+    TelegramModule,
     // Umumiy chegara: bitta IP uchun daqiqada 100 so'rov (login uchun qattiqroq, auth.controller.ts da)
     ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
 

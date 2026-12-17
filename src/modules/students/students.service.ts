@@ -37,8 +37,15 @@ const CONTACT_FIELDS = [
   "parent_relation",
   "extra_phone",
   "telegram",
+  "parent_telegram",
+  "parent2_full_name",
+  "parent2_phone",
+  "parent2_relation",
+  "parent2_telegram",
   "note",
 ] as const;
+
+const TG_FIELDS = new Set(["telegram", "parent_telegram", "parent2_telegram"]);
 
 // Yuborilmagan maydonga tegilmaydi, null yuborilsa tozalanadi
 function contactData(payload: StudentContactDto) {
@@ -47,7 +54,7 @@ function contactData(payload: StudentContactDto) {
     const value = payload[key];
     if (value === undefined) continue;
     data[key] =
-      key === "telegram" && value
+      TG_FIELDS.has(key) && value
         ? value.replace(/^(?:https?:\/\/t\.me\/|@)/i, "")
         : value;
   }
@@ -163,6 +170,11 @@ export class StudentsService {
         parent_full_name: true,
         parent_phone: true,
         parent_relation: true,
+        parent_telegram: true,
+        parent2_full_name: true,
+        parent2_phone: true,
+        parent2_relation: true,
+        parent2_telegram: true,
         extra_phone: true,
         telegram: true,
         note: true,
@@ -206,6 +218,11 @@ export class StudentsService {
         parent_relation: student.parent_relation,
         extra_phone: student.extra_phone,
         telegram: student.telegram,
+        parent_telegram: student.parent_telegram,
+        parent2_full_name: student.parent2_full_name,
+        parent2_phone: student.parent2_phone,
+        parent2_relation: student.parent2_relation,
+        parent2_telegram: student.parent2_telegram,
         note: student.note,
       };
     });
@@ -361,6 +378,11 @@ export class StudentsService {
         parent_full_name: true,
         parent_phone: true,
         parent_relation: true,
+        parent_telegram: true,
+        parent2_full_name: true,
+        parent2_phone: true,
+        parent2_relation: true,
+        parent2_telegram: true,
         note: true,
         studentGroups: {
           where: { status: Status.active },

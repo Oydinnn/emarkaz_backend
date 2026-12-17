@@ -36,9 +36,11 @@ export const TENANT_MODELS: Record<string, Rule> = {
   AuditLog: { kind: 'direct' },
   LessonCancel: { kind: 'direct' },
   AttendanceComment: { kind: 'direct' },
+  TgContact: { kind: 'direct' },
+  TgNotification: { kind: 'direct' },
 };
 
-const GLOBAL_MODELS = new Set(['Branch']);
+const GLOBAL_MODELS = new Set(['Branch', 'TgChat']);
 
 const UNIQUE_OPS = new Set(['findUnique', 'findUniqueOrThrow', 'update', 'delete', 'upsert']);
 const WHERE_OPS = new Set([

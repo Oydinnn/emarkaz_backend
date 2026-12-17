@@ -1,4 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
+import { PrismaService } from "src/core/database/prisma.service";
 
 export type TgChat = { id: string; title: string; type: string };
 
@@ -12,14 +13,16 @@ export class TelegramService {
   private readonly logger = new Logger(TelegramService.name);
   private username: string | null = null;
 
+  constructor(private prisma: PrismaService) {}
+
   get enabled() {
     return !!process.env.TELEGRAM_BOT_TOKEN;
   }
 
-  private async call<T = any>(method: string, body: Record<string, unknown>): Promise<T> {
+  private async call<T = any>(method: string, body: Record<string, unknown>, timeoutMs = 8000): Promise<T> {
     const base = process.env.TELEGRAM_API_URL || "https://api.telegram.org";
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${base}/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
         method: "POST",
@@ -35,11 +38,21 @@ export class TelegramService {
     }
   }
 
-  async sendMessage(chatId: string, html: string): Promise<number> {
+  async sendMessage(chatId: string, html: string, replyMarkup?: Record<string, unknown>): Promise<number> {
     const msg = await this.call<{ message_id: number }>("sendMessage", {
       chat_id: chatId, text: html, parse_mode: "HTML", disable_web_page_preview: true,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
     return msg.message_id;
+  }
+
+  /** Long polling: yangi xabarlar (bot doim tinglab turadi, TelegramBotService) */
+  async getUpdates(offset: number, timeoutSec: number): Promise<any[]> {
+    return this.call<any[]>(
+      "getUpdates",
+      { offset, timeout: timeoutSec, allowed_updates: ["message", "my_chat_member"] },
+      (timeoutSec + 10) * 1000,
+    );
   }
 
   /** Xabarni tahrirlash. "o'zgarmagan" holat xato emas */
@@ -66,24 +79,16 @@ export class TelegramService {
     return this.username;
   }
 
-  /** Bot qo'shilgan guruh chatlari (oxirgi 24 soatdagi yangilanishlardan) */
+  /**
+   * Bot qo'shilgan guruh chatlari. Bot doim tinglab turadi va ularni TgChat jadvaliga yozadi
+   * (getUpdates ni bu yerda chaqirib bo'lmaydi: u bot tinglovi bilan to'qnashadi).
+   */
   async recentChats(): Promise<TgChat[]> {
-    const updates = await this.call<any[]>("getUpdates", {
-      allowed_updates: ["message", "my_chat_member"], timeout: 0,
+    const rows = await this.prisma.$raw().tgChat.findMany({
+      where: { active: true },
+      orderBy: { update_at: "desc" },
     });
-    const chats = new Map<string, TgChat>();
-    for (const u of updates) {
-      const member = u.my_chat_member;
-      const chat = member?.chat ?? u.message?.chat;
-      if (!chat || !["group", "supergroup"].includes(chat.type)) continue;
-      const id = String(chat.id);
-      if (member && ["left", "kicked"].includes(member.new_chat_member?.status)) {
-        chats.delete(id);
-        continue;
-      }
-      chats.set(id, { id, title: chat.title ?? id, type: chat.type });
-    }
-    return [...chats.values()];
+    return rows.map((r) => ({ id: r.id, title: r.title, type: r.type }));
   }
 
   log(error: unknown, context: string) {

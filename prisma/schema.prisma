@@ -125,6 +125,13 @@ model Student {
   parent_relation  String?
   extra_phone      String?
   telegram         String?
+  /// 1-ota-ona Telegrami (username)
+  parent_telegram  String?
+  /// Ikkinchi ota-ona (ixtiyoriy)
+  parent2_full_name String?
+  parent2_phone     String?
+  parent2_relation  String?
+  parent2_telegram  String?
   note             String?
   status     StudentStatus @default(active)
   created_at DateTime      @default(now())
@@ -134,6 +141,7 @@ model Student {
   studentGroups          StudentGroup[]
   attendances            Attendance[]
   homeworkAnswerStudents HomeworkAnswerStudent[]
+  tgContacts             TgContact[]
 
   @@unique([branch_id, phone])
   @@index([branch_id])
@@ -622,4 +630,52 @@ model AuditLog {
   created_at DateTime @default(now())
 
   @@index([branch_id, created_at])
+}
+
+/// Telegram bot orqali bog'langan odam: talabaning o'zi yoki ota-onasi
+enum TgContactRole {
+  STUDENT
+  PARENT
+  PARENT2
+}
+
+model TgContact {
+  id          Int           @id @default(autoincrement())
+  branch_id   Int
+  student_id  Int
+  role        TgContactRole
+  chat_id     String
+  tg_username String?
+  linked_at   DateTime      @default(now())
+
+  student Student @relation(fields: [student_id], references: [id])
+
+  @@unique([student_id, role])
+  @@index([branch_id])
+  @@index([chat_id])
+}
+
+/// Bot qo'shilgan guruh chatlari (bot o'zi yozib boradi)
+model TgChat {
+  id        String   @id
+  title     String
+  type      String
+  active    Boolean  @default(true)
+  update_at DateTime @default(now())
+}
+
+/// Ota-ona / talabaga yuborilgan xabarlar (bir eslatma ikki marta ketmasligi uchun)
+model TgNotification {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  student_id Int
+  kind       String
+  key        String
+  chat_id    String
+  ok         Boolean
+  error      String?
+  created_at DateTime @default(now())
+
+  @@index([branch_id])
+  @@index([student_id, kind, key])
 }

@@ -253,11 +253,37 @@ import { PaginationDto } from './dto/pagination.dto';
 import { UpdateStudentDto } from './dto/update.dto';
 import { filterDto } from './dto/search';
 import { CreateHomeworkAnswerDto } from './dto/createHomeworkAnswer.dto';
+import { TelegramBotService } from 'src/common/telegram/telegram-bot.service';
 
 @ApiBearerAuth()
 @Controller('students')
 export class StudentsController {
-    constructor(private readonly studentService: StudentsService) { }
+    constructor(
+        private readonly studentService: StudentsService,
+        private readonly telegramBot: TelegramBotService,
+    ) { }
+
+    @ApiOperation({
+        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`,
+        description: "Telegram: talaba va ota-onadan kim botga ulangan, ulash havolalari",
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.SUPERADMIN, Role.ADMIN)
+    @Get(':id/telegram')
+    getStudentTelegram(@Param('id', ParseIntPipe) id: number) {
+        return this.telegramBot.studentContacts(id);
+    }
+
+    @ApiOperation({
+        summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`,
+        description: "Telegram ulanishini uzish (role: STUDENT | PARENT | PARENT2)",
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.SUPERADMIN, Role.ADMIN)
+    @Delete(':id/telegram/:role')
+    unlinkStudentTelegram(@Param('id', ParseIntPipe) id: number, @Param('role') role: string) {
+        return this.telegramBot.unlink(id, role);
+    }
 
     @ApiOperation({
         summary: `${Role.STUDENT}`,
