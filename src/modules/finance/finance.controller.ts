@@ -149,6 +149,13 @@ export class FinanceController {
     return this.service.getMyPayroll(q.month, req.user);
   }
 
+  /** Hisobot: tushum, qarz, ustozlar oyligi (faqat asosiy admin) */
+  @UseGuards(BranchOwnerGuard)
+  @Get("report")
+  getReport(@Query() q: MonthQueryDto) {
+    return this.service.getReport(q.month);
+  }
+
   @UseGuards(BranchOwnerGuard)
   @Get("payroll")
   getPayroll(@Query() q: MonthQueryDto) {

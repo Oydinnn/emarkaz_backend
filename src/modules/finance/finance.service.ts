@@ -1684,6 +1684,162 @@ export class FinanceService {
     if (month > currentMonth()) throw new BadRequestException("Kelajak oy uchun oylik hisoblanmaydi");
   }
 
+  // ───────── Hisobot (faqat asosiy admin) ─────────
+
+  /**
+   * Oy bo'yicha hisobot. Bazaga hech narsa yozilmaydi.
+   *  - tushum: shu oyda kiritilgan (paid_at) bekor qilinmagan to'lovlar, usullar bo'yicha;
+   *  - guruhlar: oylik kurs = shu oy hisobi; paket kurs = boshlangan paketlar (umumiy);
+   *  - qarzdorlar: hozirgi holat (oylik: guruh boshidan joriy oygacha, ko'pi bilan 24 oy; paketlar);
+   *  - ustozlar oyligi: Oyliklar sahifasi bilan bir xil (getPayroll);
+   *  - grafik: oxirgi 6 oy tushum va oylik.
+   */
+  async getReport(month: string) {
+    this.checkMonth(month);
+    const branchId = currentBranchId();
+    const db = this.prisma.$raw();
+
+    // Oxirgi 6 oy (tanlangan oy bilan tugaydi)
+    const months: string[] = [month];
+    while (months.length < 6) {
+      const [y, m] = months[0].split("-").map(Number);
+      months.unshift(monthOf(new Date(Date.UTC(y, m - 2, 15))));
+    }
+    const first = monthBounds(months[0]).first;
+    const last = monthBounds(month).last;
+    const pays = await db.payment.findMany({
+      where: {
+        branch_id: branchId, cancelled_at: null,
+        paid_at: { gte: new Date(`${first}T00:00:00.000Z`), lte: new Date(`${last}T00:00:00.000Z`) },
+      },
+      select: { amount: true, method: true, paid_at: true, charge: { select: { group_id: true } } },
+    });
+    const incomeBy = new Map<string, number>();
+    const methods: Record<string, number> = { CASH: 0, CARD: 0, TRANSFER: 0 };
+    const groupIncome = new Map<number, number>();
+    let paymentsCount = 0;
+    for (const p of pays) {
+      const pm = toIso(p.paid_at).slice(0, 7);
+      const amount = Number(p.amount);
+      incomeBy.set(pm, (incomeBy.get(pm) ?? 0) + amount);
+      if (pm !== month) continue;
+      paymentsCount++;
+      methods[p.method] = (methods[p.method] ?? 0) + amount;
+      groupIncome.set(p.charge.group_id, (groupIncome.get(p.charge.group_id) ?? 0) + amount);
+    }
+
+    // Guruhlar va qarzdorlar
+    // Hamma guruhlar: qarzdorlar hozirgi holat bo'yicha (tanlangan oydan qat'i nazar)
+    const groups = await db.group.findMany({
+      where: { branch_id: branchId },
+      include: { courses: { select: { name: true, billing_type: true } } },
+      orderBy: { name: "asc" },
+    });
+    const thisMonth = currentMonth();
+    const groupRows: any[] = [];
+    const debtors = new Map<string, any>();
+    const addDebt = (studentId: number, name: string, g: { id: number; name: string }, period: string, debt: number) => {
+      const k = `${studentId}:${g.id}`;
+      const row = debtors.get(k) ?? { student: { id: studentId, full_name: name }, group: { id: g.id, name: g.name }, periods: [], debt: 0 };
+      row.periods.push(period);
+      row.debt += debt;
+      debtors.set(k, row);
+    };
+
+    for (const g of groups) {
+      if (g.courses.billing_type === "PACKAGE") {
+        const rows = (await this.getPackages(g.id)).data;
+        let due = 0, paid = 0, debt = 0;
+        for (const r of rows) {
+          for (const p of r.packages) {
+            if (p.started) due += p.due;
+            paid += p.paid;
+            debt += p.debt;
+            if (p.debt > 0) addDebt(r.student.id, r.student.full_name, g, p.key, p.debt);
+          }
+        }
+        const students = rows.filter((r: any) => !r.archived).length;
+        if (monthOf(g.start_date) > month) continue;
+        if (!students && !paid && !debt && !groupIncome.get(g.id)) continue;
+        groupRows.push({
+          id: g.id, name: g.name, course: g.courses.name, billing_type: "PACKAGE", status: g.status,
+          students, due, paid, debt, income: groupIncome.get(g.id) ?? 0,
+        });
+        continue;
+      }
+
+      // Oylik: tanlangan oy jadval uchun; qarzdorlar uchun guruh boshidan joriy oygacha
+      let m = monthOf(g.start_date);
+      const fromCap = monthOf(new Date(Date.UTC(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5, 7)) - 24, 15)));
+      if (m < fromCap) m = fromCap;
+      let monthRow: any = null;
+      for (let guard = 0; m <= thisMonth && guard < 30; guard++) {
+        const rows = (await this.getCharges(g.id, m)).data;
+        for (const r of rows) if (r.debt > 0) addDebt(r.student.id, r.student.full_name, g, m, r.debt);
+        if (m === month) {
+          monthRow = {
+            students: rows.filter((r: any) => !r.archived).length,
+            due: rows.reduce((s: number, r: any) => s + r.due, 0),
+            paid: rows.reduce((s: number, r: any) => s + r.paid, 0),
+            debt: rows.reduce((s: number, r: any) => s + r.debt, 0),
+          };
+        }
+        m = nextMonthOf(m);
+      }
+      if (!monthRow && month >= monthOf(g.start_date)) {
+        const rows = (await this.getCharges(g.id, month)).data;
+        monthRow = {
+          students: rows.filter((r: any) => !r.archived).length,
+          due: rows.reduce((s: number, r: any) => s + r.due, 0),
+          paid: rows.reduce((s: number, r: any) => s + r.paid, 0),
+          debt: rows.reduce((s: number, r: any) => s + r.debt, 0),
+        };
+      }
+      if (!monthRow || (!monthRow.students && !monthRow.paid && !monthRow.debt && !groupIncome.get(g.id))) continue;
+      groupRows.push({
+        id: g.id, name: g.name, course: g.courses.name, billing_type: "MONTHLY", status: g.status,
+        ...monthRow, income: groupIncome.get(g.id) ?? 0,
+      });
+    }
+
+    const debtorList = [...debtors.values()].sort((a, b) => b.debt - a.debt);
+    const linked = await this.notify.linkedStudentIds(debtorList.map((d) => d.student.id));
+    for (const d of debtorList) d.tg_linked = linked.has(d.student.id);
+
+    // Ustozlar oyligi: tanlangan oy Oyliklar sahifasi bilan bir xil (tasdiqlanmagan bo'lsa qoralama).
+    // Grafikdagi boshqa oylar: faqat tasdiqlangan oyliklar (eski oy qoralamasi keyingi oylar darslarini ham qo'shadi)
+    const saved = await db.payroll.groupBy({
+      by: ["month"],
+      where: { branch_id: branchId, month: { in: months } },
+      _sum: { total: true },
+    });
+    const payrollBy = new Map<string, number>(saved.map((s) => [s.month, Number(s._sum.total ?? 0)]));
+    const res = await this.getPayroll(month, undefined, branchId);
+    const teachers = res.data.map((t: any) => ({
+      teacher: t.teacher, status: t.status, total: t.total ?? 0, items: t.items?.length ?? 0,
+    }));
+    payrollBy.set(month, teachers.reduce((s: number, t: any) => s + t.total, 0));
+
+    const income = incomeBy.get(month) ?? 0;
+    const payroll = payrollBy.get(month) ?? 0;
+    return {
+      success: true,
+      data: {
+        month,
+        totals: {
+          income, payments: paymentsCount,
+          debt: debtorList.reduce((s, d) => s + d.debt, 0), debtors: debtorList.length,
+          payroll, net: income - payroll,
+        },
+        methods,
+        chart: months.map((pm) => ({ month: pm, income: incomeBy.get(pm) ?? 0, payroll: payrollBy.get(pm) ?? 0 })),
+        groups: groupRows,
+        debtors: debtorList,
+        teachers,
+      },
+    };
+  }
+
   /** Hamma ustozlar bo'yicha oylik. Tasdiqlanmaganlar uchun bazaga hech narsa yozilmaydi. */
   async getPayroll(month: string, onlyTeacherId?: number, branchId = currentBranchId()) {
     this.checkMonth(month);
