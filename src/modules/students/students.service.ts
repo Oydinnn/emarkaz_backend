@@ -15,7 +15,7 @@ import { EmailService } from "src/common/email/email.service";
 import { filterDto } from "./dto/search";
 import { UpdateStudentDto } from "./dto/update.dto";
 import { StudentContactDto } from "./dto/contact.dto";
-import { tashkentDateKey } from "src/common/utils/lesson-time";
+import { tashkentDateKey, tashkentNow, timeForDay } from "src/common/utils/lesson-time";
 import { CreateHomeworkAnswerDto } from "./dto/createHomeworkAnswer.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import {
@@ -357,6 +357,95 @@ export class StudentsService {
     if (found !== groupIds.length) {
       throw new NotFoundException("Guruh topilmadi yoki boshqa filialga tegishli");
     }
+  }
+
+  /**
+   * Talabaning dars jadvali: haftalik jadval + keyingi 14 kun (bekor qilingan kunlar bilan) + keyingi dars.
+   * Faqat faol a'zolik va faol/rejadagi guruhlar. Vaqt: kunlarga qarab (day_times).
+   */
+  async getMySchedule(studentId: number) {
+    const WEEK = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const members = await this.prisma.studentGroup.findMany({
+      where: { student_id: studentId, status: Status.active, groups: { status: { in: ["active", "planned"] } } },
+      select: {
+        created_at: true,
+        groups: {
+          select: {
+            id: true, name: true, status: true, start_date: true, start_time: true, day_times: true, week_day: true,
+            courses: { select: { name: true, duration_hours: true } },
+            rooms: { select: { name: true } },
+            groupTeachers: { select: { teacher: { select: { id: true, full_name: true } } } },
+          },
+        },
+      },
+    });
+
+    const toMin = (t: string) => {
+      const [h, m] = t.split(":").map(Number);
+      return h * 60 + m;
+    };
+    const fmt = (min: number) =>
+      `${String(Math.floor(min / 60) % 24).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+
+    const groups = members.map((m) => {
+      const g = m.groups;
+      const duration = g.courses?.duration_hours ?? 0;
+      return {
+        id: g.id,
+        name: g.name,
+        course: g.courses?.name ?? null,
+        room: g.rooms?.name ?? null,
+        teachers: g.groupTeachers.map((x) => x.teacher),
+        start_date: tashkentDateKey(g.start_date),
+        joined: tashkentDateKey(m.created_at),
+        duration_minutes: duration,
+        days: (g.week_day as string[])
+          .slice()
+          .sort((a, b) => ((WEEK.indexOf(a) + 6) % 7) - ((WEEK.indexOf(b) + 6) % 7))
+          .map((d) => {
+            const start = timeForDay(g, d);
+            return { day: d, start, end: duration ? fmt(toMin(start) + duration) : null };
+          }),
+      };
+    });
+
+    // Keyingi 14 kun (bugundan)
+    const now = tashkentNow();
+    const dates: string[] = [];
+    for (let i = 0; i < 14; i++) {
+      dates.push(new Date(Date.parse(`${now.dateKey}T00:00:00.000Z`) + i * 86400000).toISOString().slice(0, 10));
+    }
+    const cancels = groups.length
+      ? await this.prisma.lessonCancel.findMany({
+          where: {
+            group_id: { in: groups.map((g) => g.id) },
+            date: { gte: new Date(`${dates[0]}T00:00:00.000Z`), lte: new Date(`${dates[13]}T00:00:00.000Z`) },
+          },
+          select: { group_id: true, date: true, reason: true },
+        })
+      : [];
+    const cancelOf = new Map(cancels.map((c) => [`${c.group_id}:${c.date.toISOString().slice(0, 10)}`, c.reason]));
+
+    const upcoming: any[] = [];
+    for (const date of dates) {
+      const day = WEEK[new Date(`${date}T00:00:00.000Z`).getUTCDay()];
+      for (const g of groups) {
+        const slot = g.days.find((d) => d.day === day);
+        if (!slot || date < g.start_date || date < g.joined) continue;
+        const reason = cancelOf.get(`${g.id}:${date}`);
+        const endMin = slot.end ? toMin(slot.end) : toMin(slot.start);
+        upcoming.push({
+          date, day, start: slot.start, end: slot.end,
+          group: { id: g.id, name: g.name }, course: g.course, room: g.room, teachers: g.teachers,
+          cancelled: reason !== undefined, cancel_reason: reason ?? null,
+          past: date === now.dateKey && endMin <= now.minutes,
+        });
+      }
+    }
+    upcoming.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+    const next = upcoming.find((l) => !l.cancelled && !l.past) ?? null;
+
+    return { success: true, data: { today: now.dateKey, groups, upcoming, next } };
   }
 
   // Ko'rish oynasi uchun to'liq profil (faqat admin): ota-ona, guruhlar, davomat

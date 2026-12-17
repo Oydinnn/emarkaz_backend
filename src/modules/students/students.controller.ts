@@ -290,6 +290,17 @@ export class StudentsController {
     })
     @UseGuards(AuthGuard, RolesGuard)
     @Roles(Role.STUDENT)
+    @Get("my/schedule")
+    getMySchedule(@Req() req: Request) {
+        // Talabaning dars jadvali: haftalik + keyingi 14 kun (bekor qilinganlar bilan)
+        return this.studentService.getMySchedule(req['user'].id)
+    }
+
+    @ApiOperation({
+        summary: `${Role.STUDENT}`,
+    })
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles(Role.STUDENT)
     @Get("my/profile")
     getMyProfile(@Req() req: Request) {
         // Talaba faqat o'z profilini ko'radi (guruhlar, davomat, ota-ona)
