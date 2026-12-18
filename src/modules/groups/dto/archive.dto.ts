@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsBoolean, IsInt, IsOptional, IsString, MaxLength } from "class-validator";
+import { IsBoolean, IsInt, IsOptional, IsString, Matches, MaxLength } from "class-validator";
 
 
 export class ArchiveStudentDto {
@@ -40,4 +40,11 @@ export class TransferStudentDto {
   @IsOptional()
   @IsBoolean()
   force?: boolean;
+}
+
+export class JoinedAtDto {
+  @ApiProperty({ example: "2026-12-02", description: "Guruhga haqiqiy qo'shilgan sana" })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "Sana YYYY-MM-DD formatida bo'lishi kerak" })
+  date: string;
 }

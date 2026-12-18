@@ -20,7 +20,7 @@ import { GroupStatus, Role } from "@prisma/client";
 import { ApiBearerAuth, ApiOperation, ApiQuery } from "@nestjs/swagger";
 import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
-import { ArchiveStudentDto, RestoreStudentDto, TelegramChatDto, TransferStudentDto } from "./dto/archive.dto";
+import { ArchiveStudentDto, JoinedAtDto, RestoreStudentDto, TelegramChatDto, TransferStudentDto } from "./dto/archive.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 
 @ApiBearerAuth()
@@ -159,6 +159,19 @@ export class GroupsController {
     @Req() req: any,
   ) {
     return this.groupService.archiveStudent(id, studentId, payload.reason, req.user);
+  }
+
+  @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — talabaning guruhga qo'shilgan sanasi` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Patch(":id/students/:studentId/joined")
+  setJoinedAt(
+    @Param("id", ParseIntPipe) id: number,
+    @Param("studentId", ParseIntPipe) studentId: number,
+    @Body() payload: JoinedAtDto,
+    @Req() req: any,
+  ) {
+    return this.groupService.setJoinedAt(id, studentId, payload.date, req.user);
   }
 
   @ApiOperation({ summary: `${Role.SUPERADMIN}, ${Role.ADMIN} — arxivdagi talabani qaytarish` })

@@ -302,6 +302,8 @@ model Lesson {
   user_id     Int?
   topic       String
   description String?
+  /// Jadvaldan tashqari (qo'shimcha) dars kunining izohi: nega shu kuni dars bo'ldi
+  note        String?
   /// Dars kuni (Asia/Tashkent bo'yicha). Bir guruhda bir kunga bitta dars.
   lesson_date DateTime @db.Date
   /// Telegramga yuborilgan yo'qlama xabari (qayta saqlansa tahrirlanadi)

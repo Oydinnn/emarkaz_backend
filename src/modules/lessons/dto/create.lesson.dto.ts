@@ -7,6 +7,7 @@ import {
   Min,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from "class-validator";
 import { Type } from "class-transformer";
@@ -42,6 +43,12 @@ export class CreateLessonDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @ApiPropertyOptional({ description: "Jadvaldan tashqari dars kuni izohi (paket kurslarda majburiy)" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string;
 
   @ApiPropertyOptional({ type: [AttendanceDto] })
   @IsOptional()

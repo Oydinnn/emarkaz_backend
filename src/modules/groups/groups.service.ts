@@ -327,7 +327,7 @@ export class GroupsService {
         },
         // Kurs — nomi va davomiyligi
         courses: {
-          select: { id: true, name: true, duration_month: true, duration_hours: true },
+          select: { id: true, name: true, duration_month: true, duration_hours: true, billing_type: true },
         },
         // Xona — nomi va sig'imi
         rooms: {
@@ -624,6 +624,75 @@ export class GroupsService {
     });
   }
 
+  /**
+   * Talabaning guruhga haqiqiy qo'shilgan sanasini o'zgartirish (admin).
+   * Orqaga: guruh boshlanishidan oldin emas. Oldinga: o'sha kungacha "keldi" bo'lsa ruxsat yo'q,
+   * "kelmadi" yozuvlari o'chiriladi (talaba hali guruhda bo'lmagan). O'tkazilgan talabada o'zgarmaydi.
+   */
+  async setJoinedAt(groupId: number, studentId: number, date: string, actor: { id: number; role: string }) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+      throw new BadRequestException("Sana YYYY-MM-DD formatida bo'lishi kerak");
+    }
+    const member = await this.prisma.studentGroup.findFirst({
+      where: { group_id: groupId, student_id: studentId, status: Status.active },
+      include: { groups: { select: { start_date: true } } },
+    });
+    if (!member) throw new NotFoundException("Talaba bu guruhda faol emas");
+
+    const today = tashkentDateKey(new Date());
+    const startKey = tashkentDateKey(member.groups.start_date);
+    const oldKey = tashkentDateKey(member.created_at);
+    if (date > today) throw new BadRequestException("Kelajakdagi sana bo'lishi mumkin emas");
+    if (date < startKey) {
+      throw new BadRequestException(`Guruh ${startKey.split("-").reverse().join(".")} dan boshlangan, undan oldin bo'lmaydi`);
+    }
+    if (date === oldKey) return { success: true, message: "O'zgarish yo'q" };
+
+    const transferred = await this.prisma.studentGroup.findFirst({
+      where: { student_id: studentId, status: Status.inactive, left_at: member.created_at },
+      select: { id: true },
+    });
+    if (transferred) {
+      throw new BadRequestException("Boshqa guruhdan o'tkazilgan talabaning qo'shilgan sanasi o'zgartirilmaydi");
+    }
+
+    const newCreated = new Date(`${date}T00:00:00.000+05:00`);
+    // Yangi sanadan oldingi yo'qlama yozuvlari
+    const before = await this.prisma.attendance.findMany({
+      where: { student_id: studentId, lesson: { group_id: groupId, created_at: { lt: newCreated } } },
+      select: { id: true, isPresent: true, lesson: { select: { created_at: true } } },
+    });
+    const present = before.filter((a) => a.isPresent);
+    if (present.length) {
+      const dates = present.map((a) => tashkentDateKey(a.lesson.created_at).split("-").reverse().join(".")).join(", ");
+      throw new BadRequestException(`Talaba ${dates} kuni darsga kelgan. Qo'shilgan sana bundan keyin bo'lishi mumkin emas`);
+    }
+
+    await this.prisma.$raw().$transaction(async (tx) => {
+      if (before.length) {
+        await tx.attendance.deleteMany({ where: { id: { in: before.map((a) => a.id) } } });
+      }
+      const updated = await tx.studentGroup.update({
+        where: { id: member.id },
+        data: { created_at: newCreated, update_at: new Date() },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: currentBranchId(), actor_id: actor.id, actor_role: actor.role,
+          action: "student_group.joined_at", entity: "StudentGroup", entity_id: member.id,
+          before: { created_at: member.created_at, removed_absences: before.length },
+          after: { created_at: updated.created_at },
+        },
+      });
+    });
+    return {
+      success: true,
+      message: before.length
+        ? `Qo'shilgan sana o'zgartirildi. Undan oldingi ${before.length} ta "kelmadi" belgisi o'chirildi`
+        : "Qo'shilgan sana o'zgartirildi",
+    };
+  }
+
   /** Guruh arxivi: chiqarilgan talabalar */
   async getArchive(groupId: number) {
     const group = await this.prisma.group.findFirst({ where: { id: groupId }, select: { id: true } });
@@ -859,7 +928,7 @@ export class GroupsService {
     const group = await this.prisma.group.findFirst({
       where: { id: groupId, status: Status.active },
       include: {
-        courses: { select: { duration_hours: true } },
+        courses: { select: { duration_hours: true, billing_type: true } },
         groupTeachers: { select: { teacher_id: true } },
       },
     });
@@ -867,14 +936,39 @@ export class GroupsService {
       throw new NotFoundException("Bunday guruh topilmadi yoki nofaol.");
     }
 
-    // Teacher: faqat o'z guruhi, faqat shu kun va dars vaqti ichida.
+    // Jadvaldan tashqari kun (qo'shimcha dars): faqat paket kurslarda, izoh majburiy
+    const WEEK = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const weekDay = WEEK[new Date(`${dateKey}T00:00:00.000Z`).getUTCDay()];
+    const startKey = tashkentDateKey(group.start_date);
+    const extraDay = !group.week_day.includes(weekDay);
+    if (dateKey < startKey) {
+      throw new BadRequestException("Guruh boshlanishidan oldingi sanaga dars qo'shib bo'lmaydi");
+    }
+    if (extraDay) {
+      if (group.courses.billing_type !== "PACKAGE") {
+        throw new BadRequestException(
+          "Oylik kursda dars faqat jadvaldagi kunlarda bo'ladi. Qo'shimcha kun faqat paket kurslarda",
+        );
+      }
+      if ((payload.note ?? "").trim().length < 3) {
+        throw new BadRequestException(
+          "Jadvaldan tashqari dars kuni: izoh majburiy (nega shu kuni dars bo'lganini yozing)",
+        );
+      }
+    }
+
+    // Teacher: faqat o'z guruhi, faqat bugun. Jadvaldagi kunda — dars vaqti ichida;
+    // paket kursda jadvaldan tashqari bugungi kunda — istalgan vaqtda (izoh bilan).
     // ADMIN / SUPERADMIN: o'tgan kunlarni ham tahrirlay oladi.
     const isTeacher = currentUser.role === Role.TEACHER;
     if (isTeacher) {
       if (!group.groupTeachers.some((gt) => gt.teacher_id === currentUser.id)) {
         throw new ForbiddenException("Bu sizning guruhingiz emas");
       }
-      assertWithinLessonTime(group, startOfDay);
+      if (dateKey !== tashkentDateKey(new Date())) {
+        throw new ForbiddenException("Ustoz faqat bugungi kun yo'qlamasini qila oladi");
+      }
+      if (!extraDay) assertWithinLessonTime(group, startOfDay);
     }
 
     const attendances = payload.attendances ?? [];
@@ -895,7 +989,12 @@ export class GroupsService {
       teacher_id: isTeacher ? currentUser.id : null,
       user_id: isTeacher ? null : currentUser.id,
     };
-    const lessonData = { topic: payload.topic, description: payload.description };
+    const lessonData = {
+      topic: payload.topic,
+      description: payload.description,
+      // Izoh faqat jadvaldan tashqari kunda saqlanadi
+      note: extraDay ? payload.note!.trim() : null,
+    };
 
     // Guruh va talabalar yuqorida tekshirilgan
     // Bir kunga bitta dars: bazadagi UNIQUE(group_id, lesson_date) kafolatlaydi.
@@ -1151,6 +1250,7 @@ export class GroupsService {
           id: lesson.id,
           topic: lesson.topic,
           description: lesson.description,
+          note: lesson.note,
           created_at: lesson.created_at,
         },
         attendance: attendanceList,
@@ -1192,7 +1292,7 @@ export class GroupsService {
       this.prisma.lesson.findMany({
         // Faqat yo'qlamasi bor darslar "o'tilgan" hisoblanadi
         where: { group_id: groupId, attendances: { some: {} } },
-        select: { id: true, topic: true, created_at: true },
+        select: { id: true, topic: true, note: true, created_at: true },
         orderBy: { id: "asc" },
       }),
       // Arxivdagilar ham olinadi: faqat shu oyda belgisi bo'lsa ko'rsatiladi (pastda)
@@ -1218,11 +1318,11 @@ export class GroupsService {
 
     // Dars sanasi = Lesson.created_at ning Asia/Tashkent bo'yicha kuni
     const lessonDate = new Map<number, string>();
-    const lessonByDate = new Map<string, { topic: string }>();
+    const lessonByDate = new Map<string, { topic: string; note: string | null }>();
     for (const l of lessons) {
       const key = tashkentDateKey(l.created_at);
       lessonDate.set(l.id, key);
-      lessonByDate.set(key, { topic: l.topic }); // bir kunda bir nechta bo'lsa, oxirgisi
+      lessonByDate.set(key, { topic: l.topic, note: l.note }); // bir kunda bir nechta bo'lsa, oxirgisi
     }
 
     // Yo'qlama: talaba -> { sana: keldi/kelmadi }. Bir xil sana uchun oxirgi yozuv (katta id) hisobga olinadi
@@ -1309,6 +1409,9 @@ export class GroupsService {
       topic?: string;
       cancel_id?: number;
       reason?: string;
+      /** Jadvaldan tashqari (qo'shimcha) dars kuni va uning izohi */
+      extra?: boolean;
+      note?: string | null;
     }[] = [];
 
     for (let d = 1; d <= daysInMonth; d++) {
@@ -1321,7 +1424,12 @@ export class GroupsService {
 
       if (cancel && !lesson) {
         days.push({ date, status: "cancelled", cancel_id: cancel.id, reason: cancel.reason });
-      } else if (lesson) days.push({ date, status: "held", topic: lesson.topic });
+      } else if (lesson) {
+        days.push({
+          date, status: "held", topic: lesson.topic,
+          ...(isScheduled ? {} : { extra: true, note: lesson.note }),
+        });
+      }
       else if (date === todayKey) days.push({ date, status: "today" });
       else if (date < todayKey) days.push({ date, status: "missed" });
       else days.push({ date, status: "upcoming" });
