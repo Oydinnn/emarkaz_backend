@@ -1,7 +1,6 @@
 import { currentUserId } from "src/common/tenant/tenant.context";
 // src/modules/students/students.service.ts
 import {
-  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -244,15 +243,7 @@ export class StudentsService {
     const { groups } = payload;
     const username = normalizeUsername(payload.username);
 
-    // 18 yoshga to'lmagan o'quvchi uchun ota-ona ma'lumoti majburiy
-    if (
-      ageOf(payload.birth_date) < 18 &&
-      (!payload.parent_full_name || !payload.parent_phone)
-    ) {
-      throw new BadRequestException(
-        "18 yoshga to'lmagan o'quvchi uchun ota-ona F.I.O. va telefoni majburiy",
-      );
-    }
+    // Ota-ona ma'lumoti ixtiyoriy (18 yoshdan kichiklar uchun ham): formada faqat tavsiya qilinadi
     await this.assertGroupsExist(
       Array.from(new Set((groups ?? []).filter((g) => !isNaN(g) && g > 0))),
     );
