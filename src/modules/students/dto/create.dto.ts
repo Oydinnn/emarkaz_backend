@@ -1,8 +1,9 @@
 import { ApiProperty } from "@nestjs/swagger"
 import { Transform } from "class-transformer"
-import { IsDateString, IsEmail, IsMobilePhone, IsOptional, IsString } from "class-validator"
+import { IsDateString, IsEmail, IsOptional, IsString } from "class-validator"
 import { UsernameField } from "src/common/utills/username"
 import { StudentContactDto } from "./contact.dto"
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 
 export class CreateStudentDto extends StudentContactDto {
@@ -18,7 +19,7 @@ export class CreateStudentDto extends StudentContactDto {
     password: string
 
     @ApiProperty()
-    @IsMobilePhone()
+    @IsUzPhone()
     phone: string
     @ApiProperty()
     @IsDateString()

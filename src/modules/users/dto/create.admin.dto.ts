@@ -1,6 +1,7 @@
 import { ApiProperty } from "@nestjs/swagger"
-import { IsMobilePhone, IsNotEmpty, IsString, MinLength } from "class-validator"
+import { IsNotEmpty, IsString, MinLength } from "class-validator"
 import { UsernameField } from "src/common/utills/username"
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 export class CreateAdminDto {
     @ApiProperty()
@@ -22,7 +23,7 @@ export class CreateAdminDto {
     password: string
 
     @ApiProperty()
-    @IsMobilePhone("uz-UZ")
+    @IsUzPhone()
     phone: string
 
     @ApiProperty()

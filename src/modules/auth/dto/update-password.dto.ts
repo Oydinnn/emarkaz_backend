@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsNotEmpty, IsOptional, IsPhoneNumber, IsString } from "class-validator";
+import { IsNotEmpty, IsOptional, IsString } from "class-validator";
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 export class UpdatePasswordDto {
   @ApiPropertyOptional({ example: "770-markaz" })
@@ -9,7 +10,7 @@ export class UpdatePasswordDto {
 
   @ApiProperty()
   @IsString()
-  @IsPhoneNumber("UZ")
+  @IsUzPhone()
   phone: string;
 
   @ApiProperty()

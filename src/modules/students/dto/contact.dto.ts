@@ -2,12 +2,12 @@ import { ApiPropertyOptional } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
 import {
   IsIn,
-  IsMobilePhone,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
 } from "class-validator";
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 // Bo'sh qator null ga aylanadi: tahrirlashda maydonni tozalash uchun
 const emptyToNull = ({ value }: { value: unknown }) =>
@@ -27,7 +27,7 @@ export class StudentContactDto {
   @ApiPropertyOptional({ example: "+998901234567" })
   @IsOptional()
   @Transform(emptyToNull)
-  @IsMobilePhone()
+  @IsUzPhone()
   parent_phone?: string | null;
 
   @ApiPropertyOptional({ enum: PARENT_RELATIONS })
@@ -39,7 +39,7 @@ export class StudentContactDto {
   @ApiPropertyOptional({ example: "+998901234567" })
   @IsOptional()
   @Transform(emptyToNull)
-  @IsMobilePhone()
+  @IsUzPhone()
   extra_phone?: string | null;
 
   @ApiPropertyOptional({ example: "@username" })
@@ -68,7 +68,7 @@ export class StudentContactDto {
   @ApiPropertyOptional({ example: "+998901234567" })
   @IsOptional()
   @Transform(emptyToNull)
-  @IsMobilePhone()
+  @IsUzPhone()
   parent2_phone?: string | null;
 
   @ApiPropertyOptional({ enum: PARENT_RELATIONS })

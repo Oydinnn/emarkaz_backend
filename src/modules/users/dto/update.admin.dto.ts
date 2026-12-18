@@ -1,7 +1,8 @@
 import { ApiPropertyOptional } from "@nestjs/swagger"
 import { Status } from "@prisma/client"
-import { IsEnum, IsMobilePhone, IsNotEmpty, IsOptional, IsString, MinLength } from "class-validator"
+import { IsEnum, IsNotEmpty, IsOptional, IsString, MinLength } from "class-validator"
 import { UsernameField } from "src/common/utills/username"
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 export class UpdateAdminDto {
     @ApiPropertyOptional()
@@ -22,7 +23,7 @@ export class UpdateAdminDto {
 
     @ApiPropertyOptional()
     @IsOptional()
-    @IsMobilePhone("uz-UZ")
+    @IsUzPhone()
     phone?: string
 
     @ApiPropertyOptional()

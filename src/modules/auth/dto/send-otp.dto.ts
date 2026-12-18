@@ -1,9 +1,10 @@
 import { ApiProperty } from "@nestjs/swagger";
-import { IsPhoneNumber, IsString } from "class-validator";
+import { IsString } from "class-validator";
+import { IsUzPhone } from "src/common/validators/uz-phone";
 
 export class SendOtpPhoneDto{
   @ApiProperty()
   @IsString()
-  @IsPhoneNumber("UZ")
+  @IsUzPhone()
   phone: string;
 }
