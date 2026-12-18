@@ -12,7 +12,7 @@ import { filterDto } from "./dto/search";
 import { UpdateGroupDto } from "./dto/update.dto";
 import { CreateLessonDto } from "../lessons/dto/create.lesson.dto";
 import { currentBranchId } from "src/common/tenant/tenant.context";
-import { assertWithinLessonTime, lessonDateValue, tashkentDateKey, timeForDay } from "src/common/utils/lesson-time";
+import { assertWithinLessonTime, lessonDateValue, tashkentDateKey, tashkentNow, timeForDay } from "src/common/utils/lesson-time";
 import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 import { TelegramService, tgEscape } from "src/common/telegram/telegram.service";
 import { FinanceService } from "../finance/finance.service";
@@ -1256,6 +1256,86 @@ export class GroupsService {
         attendance: attendanceList,
       },
     };
+  }
+
+  /** Dashboard: tanlangan kundagi barcha darslar (vaqt bo'yicha) va holati */
+  async getDaySchedule(dateStr?: string) {
+    const now = tashkentNow();
+    const dateKey = dateStr || now.dateKey;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      throw new BadRequestException("Sana noto'g'ri (YYYY-MM-DD kutilgan)");
+    }
+    const weekDay = new Date(`${dateKey}T12:00:00.000Z`)
+      .toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })
+      .toUpperCase();
+    const dayEnd = new Date(`${dateKey}T23:59:59.999+05:00`);
+    const lessonDate = lessonDateValue(dateKey);
+
+    const groups = await this.prisma.group.findMany({
+      where: { status: GroupStatus.active, start_date: { lte: dayEnd } },
+      select: {
+        id: true, name: true, week_day: true, start_time: true, day_times: true,
+        courses: { select: { name: true, duration_hours: true } },
+        rooms: { select: { name: true } },
+        groupTeachers: {
+          where: { status: "active" },
+          select: { teacher: { select: { full_name: true } } },
+        },
+        _count: { select: { studentGroups: { where: { status: Status.active } } } },
+        lessons: {
+          where: { lesson_date: lessonDate },
+          select: { note: true, _count: { select: { attendances: true } } },
+        },
+        lessonCancels: { where: { date: lessonDate }, select: { reason: true } },
+      },
+    });
+
+    const toMin = (t: string) => {
+      const [h, m] = t.split(":").map(Number);
+      return h * 60 + m;
+    };
+    const fmt = (m: number) =>
+      `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+    const items: any[] = [];
+    for (const g of groups) {
+      const scheduled = g.week_day.includes(weekDay);
+      const held = g.lessons.some((l) => l._count.attendances > 0);
+      // Jadvaldan tashqari kun: faqat yo'qlama qilingan qo'shimcha dars ko'rsatiladi
+      if (!scheduled && !held) continue;
+
+      const start = toMin(timeForDay(g, weekDay));
+      // Diqqat: Course.duration_hours ustunida DAQIQA saqlanadi
+      const end = start + Number(g.courses.duration_hours || 0);
+      const cancel = g.lessonCancels[0];
+
+      let status: "upcoming" | "ongoing" | "done" | "missed" | "cancelled";
+      if (held) status = "done";
+      else if (cancel) status = "cancelled";
+      else if (dateKey > now.dateKey) status = "upcoming";
+      else if (dateKey < now.dateKey) status = "missed";
+      else if (now.minutes < start) status = "upcoming";
+      else if (now.minutes <= end) status = "ongoing";
+      else status = "missed";
+
+      items.push({
+        group_id: g.id,
+        group: g.name,
+        course: g.courses.name,
+        room: g.rooms?.name || null,
+        teachers: g.groupTeachers.map((t) => t.teacher.full_name),
+        students: g._count.studentGroups,
+        start: fmt(start),
+        end: fmt(end),
+        extra: !scheduled,
+        note: !scheduled ? g.lessons[0]?.note || null : null,
+        status,
+        reason: status === "cancelled" ? cancel.reason : null,
+      });
+    }
+
+    items.sort((a, b) => a.start.localeCompare(b.start) || a.group.localeCompare(b.group));
+    return { success: true, date: dateKey, today: now.dateKey, weekDay, data: items };
   }
 
   async getJournal(

@@ -87,7 +87,16 @@ export class GroupsController {
   }
 
 
-   @ApiOperation({
+  @ApiOperation({ summary: `Kunlik dars jadvali ${Role.SUPERADMIN}, ${Role.ADMIN}` })
+  @ApiQuery({ name: "date", required: false, type: String, description: "YYYY-MM-DD" })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get("day-schedule")
+  getDaySchedule(@Query("date") date?: string) {
+    return this.groupService.getDaySchedule(date);
+  }
+
+  @ApiOperation({
     summary: `${Role.SUPERADMIN}, ${Role.ADMIN}, ${Role.TEACHER}`,
   })
   @UseGuards(AuthGuard, RolesGuard)
