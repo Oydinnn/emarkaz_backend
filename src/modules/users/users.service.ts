@@ -343,7 +343,7 @@ export class UsersService {
         const [groups, courses, students, teachers] = await Promise.all([
             this.prisma.group.count(),
             this.prisma.course.count(),
-            this.prisma.student.count(),
+            this.prisma.student.count({ where: { status: 'active' } }),
             this.prisma.teacher.count()
         ]);
 
