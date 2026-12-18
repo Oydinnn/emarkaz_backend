@@ -1409,10 +1409,12 @@ export class GroupsService {
     const records = new Map<number, Record<string, boolean>>();
     const excusedRec = new Map<number, Record<string, boolean>>();
     const trialRec = new Map<number, Record<string, boolean>>();
+    const lateRec = new Map<number, Record<string, number>>();
     for (const s of students) {
       records.set(s.id, {});
       excusedRec.set(s.id, {});
       trialRec.set(s.id, {});
+      lateRec.set(s.id, {});
     }
 
     const lessonIds = lessons.map((l) => l.id);
@@ -1423,7 +1425,7 @@ export class GroupsService {
           lesson_id: { in: lessonIds },
           student_id: { in: studentIds },
         },
-        select: { lesson_id: true, student_id: true, isPresent: true, excused: true, is_trial: true },
+        select: { lesson_id: true, student_id: true, isPresent: true, excused: true, is_trial: true, late_minutes: true },
         orderBy: { id: "asc" },
       });
       for (const a of attendances) {
@@ -1434,6 +1436,9 @@ export class GroupsService {
         else delete excusedRec.get(a.student_id)![date];
         if (a.isPresent && a.is_trial) trialRec.get(a.student_id)![date] = true;
         else delete trialRec.get(a.student_id)![date];
+        // Kech kelgan bo'lsa necha daqiqa (faqat kelganda)
+        if (a.isPresent && a.late_minutes) lateRec.get(a.student_id)![date] = a.late_minutes;
+        else delete lateRec.get(a.student_id)![date];
       }
     }
 
@@ -1551,10 +1556,13 @@ export class GroupsService {
           const exc = excusedRec.get(s.id)!;
           const tri = trialRec.get(s.id)!;
           const monthTrial: Record<string, boolean> = {};
+          const lat = lateRec.get(s.id)!;
+          const monthLate: Record<string, number> = {};
           for (const day of days) {
             if (day.date in rec) monthRecords[day.date] = rec[day.date];
             if (exc[day.date]) monthExcused[day.date] = true;
             if (tri[day.date]) monthTrial[day.date] = true;
+            if (lat[day.date]) monthLate[day.date] = lat[day.date];
           }
           return {
             id: s.id,
@@ -1566,8 +1574,9 @@ export class GroupsService {
             records: monthRecords,
             excused: monthExcused,
             trial: monthTrial,
+            late: monthLate,
             comments: commentsRec.get(s.id) ?? {},
-            month: stat(rec, monthKey),
+            month: { ...stat(rec, monthKey), late: Object.keys(monthLate).length },
             course: stat(rec),
           };
         })
