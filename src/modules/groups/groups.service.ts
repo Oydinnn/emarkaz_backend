@@ -333,6 +333,10 @@ export class GroupsService {
         rooms: {
           select: { id: true, name: true, capacity: true },
         },
+        // Filial nomi (dars sahifasida ko'rsatiladi)
+        branch: {
+          select: { name: true },
+        },
       },
     });
 
@@ -372,6 +376,7 @@ export class GroupsService {
         course_duration_hours: group.courses?.duration_hours || 0,
         room: group.rooms?.name || null, // Xona nomi (string)
         room_capacity: group.rooms?.capacity || null,
+        branch: group.branch?.name || null, // Filial nomi
         student_count: studentCount,
         students_avg_age: Number(ageResult[0]?.avg_age || 0).toFixed(1),
       },
