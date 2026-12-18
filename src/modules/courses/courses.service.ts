@@ -29,6 +29,11 @@ export class CoursesService {
         return { billing_type: type, package_lessons: null };
     }
 
+    /** Qo'shimcha (bepul) darslar faqat oylik kursda bo'ladi */
+    private extraField(type: BillingType, allow: boolean | undefined) {
+        return { allow_extra_lessons: type === BillingType.MONTHLY ? allow === true : false };
+    }
+
     async createCourse(payload: CreateCourseDto) {
         const existCourse = await this.prisma.course.findFirst({
             where: { name: payload.name }
@@ -46,6 +51,7 @@ export class CoursesService {
                 duration_month: payload.duration_month,
                 duration_hours: payload.duration_hours,
                 ...this.billingFields(payload.billing_type ?? BillingType.MONTHLY, payload.package_lessons),
+                ...this.extraField(payload.billing_type ?? BillingType.MONTHLY, payload.allow_extra_lessons),
                 branch_id: currentBranchId(),
                 // status подставится автоматически из @default(active) в схеме
             }
@@ -109,6 +115,10 @@ export class CoursesService {
                 duration_hours: payload?.duration_hours,
                 duration_month: payload?.duration_month,
                 ...billing,
+                ...this.extraField(
+                    billing.billing_type,
+                    payload.allow_extra_lessons !== undefined ? payload.allow_extra_lessons : existingCourse.allow_extra_lessons,
+                ),
             }
         });
 

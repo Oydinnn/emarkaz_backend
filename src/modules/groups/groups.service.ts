@@ -327,7 +327,7 @@ export class GroupsService {
         },
         // Kurs — nomi va davomiyligi
         courses: {
-          select: { id: true, name: true, duration_month: true, duration_hours: true, billing_type: true },
+          select: { id: true, name: true, duration_month: true, duration_hours: true, billing_type: true, allow_extra_lessons: true },
         },
         // Xona — nomi va sig'imi
         rooms: {
@@ -928,7 +928,7 @@ export class GroupsService {
     const group = await this.prisma.group.findFirst({
       where: { id: groupId, status: Status.active },
       include: {
-        courses: { select: { duration_hours: true, billing_type: true } },
+        courses: { select: { duration_hours: true, billing_type: true, allow_extra_lessons: true } },
         groupTeachers: { select: { teacher_id: true } },
       },
     });
@@ -936,7 +936,8 @@ export class GroupsService {
       throw new NotFoundException("Bunday guruh topilmadi yoki nofaol.");
     }
 
-    // Jadvaldan tashqari kun (qo'shimcha dars): faqat paket kurslarda, izoh majburiy
+    // Jadvaldan tashqari kun (qo'shimcha dars): paket kurslarda yoki qo'shimcha darsga ruxsat bor
+    // oylik kurslarda (bepul dars). Izoh majburiy
     const WEEK = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
     const weekDay = WEEK[new Date(`${dateKey}T00:00:00.000Z`).getUTCDay()];
     const startKey = tashkentDateKey(group.start_date);
@@ -944,10 +945,12 @@ export class GroupsService {
     if (dateKey < startKey) {
       throw new BadRequestException("Guruh boshlanishidan oldingi sanaga dars qo'shib bo'lmaydi");
     }
+    // Oylik kursdagi qo'shimcha dars: bepul, to'lov va ustoz haqiga kirmaydi
+    const freeExtra = extraDay && group.courses.billing_type !== "PACKAGE";
     if (extraDay) {
-      if (group.courses.billing_type !== "PACKAGE") {
+      if (freeExtra && !group.courses.allow_extra_lessons) {
         throw new BadRequestException(
-          "Oylik kursda dars faqat jadvaldagi kunlarda bo'ladi. Qo'shimcha kun faqat paket kurslarda",
+          "Oylik kursda dars faqat jadvaldagi kunlarda bo'ladi. Qo'shimcha darslar uchun kurs sozlamasida ruxsat bering",
         );
       }
       if ((payload.note ?? "").trim().length < 3) {
@@ -994,6 +997,7 @@ export class GroupsService {
       description: payload.description,
       // Izoh faqat jadvaldan tashqari kunda saqlanadi
       note: extraDay ? payload.note!.trim() : null,
+      is_extra: freeExtra,
     };
 
     // Guruh va talabalar yuqorida tekshirilgan
@@ -1251,6 +1255,7 @@ export class GroupsService {
           topic: lesson.topic,
           description: lesson.description,
           note: lesson.note,
+          is_extra: lesson.is_extra,
           created_at: lesson.created_at,
         },
         attendance: attendanceList,
@@ -1372,7 +1377,7 @@ export class GroupsService {
       this.prisma.lesson.findMany({
         // Faqat yo'qlamasi bor darslar "o'tilgan" hisoblanadi
         where: { group_id: groupId, attendances: { some: {} } },
-        select: { id: true, topic: true, note: true, created_at: true },
+        select: { id: true, topic: true, note: true, is_extra: true, created_at: true },
         orderBy: { id: "asc" },
       }),
       // Arxivdagilar ham olinadi: faqat shu oyda belgisi bo'lsa ko'rsatiladi (pastda)
@@ -1399,10 +1404,14 @@ export class GroupsService {
     // Dars sanasi = Lesson.created_at ning Asia/Tashkent bo'yicha kuni
     const lessonDate = new Map<number, string>();
     const lessonByDate = new Map<string, { topic: string; note: string | null }>();
+    // Oylik kursdagi qo'shimcha (bepul) dars kunlari: asosiy davomat foiziga kirmaydi
+    const freeDates = new Set<string>();
     for (const l of lessons) {
       const key = tashkentDateKey(l.created_at);
       lessonDate.set(l.id, key);
       lessonByDate.set(key, { topic: l.topic, note: l.note }); // bir kunda bir nechta bo'lsa, oxirgisi
+      if (l.is_extra) freeDates.add(key);
+      else freeDates.delete(key);
     }
 
     // Yo'qlama: talaba -> { sana: keldi/kelmadi }. Bir xil sana uchun oxirgi yozuv (katta id) hisobga olinadi
@@ -1497,6 +1506,8 @@ export class GroupsService {
       /** Jadvaldan tashqari (qo'shimcha) dars kuni va uning izohi */
       extra?: boolean;
       note?: string | null;
+      /** Oylik kursdagi bepul qo'shimcha dars (to'lov va ustoz haqiga kirmaydi) */
+      free?: boolean;
     }[] = [];
 
     for (let d = 1; d <= daysInMonth; d++) {
@@ -1513,6 +1524,7 @@ export class GroupsService {
         days.push({
           date, status: "held", topic: lesson.topic,
           ...(isScheduled ? {} : { extra: true, note: lesson.note }),
+          ...(freeDates.has(date) ? { free: true } : {}),
         });
       }
       else if (date === todayKey) days.push({ date, status: "today" });
@@ -1520,11 +1532,13 @@ export class GroupsService {
       else days.push({ date, status: "upcoming" });
     }
 
-    const stat = (rec: Record<string, boolean>, prefix?: string) => {
+    // onlyFree: false — asosiy darslar, true — faqat qo'shimcha (bepul) darslar
+    const stat = (rec: Record<string, boolean>, prefix?: string, onlyFree = false) => {
       let present = 0;
       let total = 0;
       for (const [date, isPresent] of Object.entries(rec)) {
         if (prefix && !date.startsWith(prefix)) continue;
+        if (freeDates.has(date) !== onlyFree) continue;
         total++;
         if (isPresent) present++;
       }
@@ -1576,7 +1590,11 @@ export class GroupsService {
             trial: monthTrial,
             late: monthLate,
             comments: commentsRec.get(s.id) ?? {},
-            month: { ...stat(rec, monthKey), late: Object.keys(monthLate).length },
+            month: {
+              ...stat(rec, monthKey),
+              late: Object.keys(monthLate).length,
+              extra: stat(rec, monthKey, true),
+            },
             course: stat(rec),
           };
         })

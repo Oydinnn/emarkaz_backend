@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { BillingType, Status } from '@prisma/client';
-import { IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min, ValidateIf } from "class-validator";
+import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min, ValidateIf } from "class-validator";
 
 
 export class UpdateCourseDto{
@@ -39,6 +39,11 @@ export class UpdateCourseDto{
     @Min(1)
     @Max(50)
     package_lessons?: number | null
+
+    @ApiProperty({ required: false, default: false, description: "Faqat MONTHLY: qo'shimcha (bepul) darslar bo'ladi" })
+    @IsOptional()
+    @IsBoolean()
+    allow_extra_lessons?: boolean
 
     @ApiProperty({ enum: Status, required: false, default: 'active' })
     @IsOptional()

@@ -93,6 +93,7 @@ export class FinanceService {
         student_id: studentId, isPresent: false, excused: true,
         lesson: {
           group_id: groupId, status: "active",
+          is_extra: false, // qo'shimcha (bepul) dars sababli bo'lsa ham pul qaytmaydi
           lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
         },
       },
@@ -1444,6 +1445,7 @@ export class FinanceService {
         student_id: { in: [...new Set(charges.map((c) => c.student_id))] },
         lesson: {
           status: "active",
+          is_extra: false, // qo'shimcha (bepul) dars uchun ustozga pul yozilmaydi
           group_id: { in: [...new Set(charges.map((c) => c.group_id))] },
           lesson_date: {
             gte: new Date(`${monthBounds(months[0]).first}T00:00:00.000Z`),
@@ -1638,6 +1640,7 @@ export class FinanceService {
           is_trial: false,
           lesson: {
             group_id: group.id, status: "active",
+            is_extra: false,
             lesson_date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) },
           },
           students: { branch_id: branchId, studentGroups: { some: { group_id: group.id } } },

@@ -193,6 +193,8 @@ model Course {
   billing_type    BillingType @default(MONTHLY)
   /// Faqat PACKAGE uchun: paketdagi darslar soni (masalan 8)
   package_lessons Int?
+  /// Faqat MONTHLY: jadvaldan tashqari qo'shimcha (bepul) darslar bo'ladi. To'lovga va ustoz haqiga ta'sir qilmaydi
+  allow_extra_lessons Boolean @default(false)
   status         Status   @default(active)
   created_at     DateTime @default(now())
   update_at      DateTime @default(now())
@@ -304,6 +306,8 @@ model Lesson {
   description String?
   /// Jadvaldan tashqari (qo'shimcha) dars kunining izohi: nega shu kuni dars bo'ldi
   note        String?
+  /// Oylik kursdagi qo'shimcha (bepul) dars: talaba to'lovi, ustoz haqi va sababli hisobiga kirmaydi
+  is_extra    Boolean  @default(false)
   /// Dars kuni (Asia/Tashkent bo'yicha). Bir guruhda bir kunga bitta dars.
   lesson_date DateTime @db.Date
   /// Telegramga yuborilgan yo'qlama xabari (qayta saqlansa tahrirlanadi)
