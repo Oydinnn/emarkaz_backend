@@ -676,6 +676,8 @@ export class GroupsService {
         where: { id: member.id },
         data: { created_at: newCreated, update_at: new Date() },
       });
+      // A'zolik oyi o'zgardi — sababli darslar pulini qayta hisoblaymiz
+      await this.finance.refreshStudentCredits(tx, studentId, groupId);
       await tx.auditLog.create({
         data: {
           branch_id: currentBranchId(), actor_id: actor.id, actor_role: actor.role,
@@ -1045,6 +1047,10 @@ export class GroupsService {
             },
           });
         }
+        // Sababli belgisi o'zgargan bo'lishi mumkin — keyingi oy to'lovidagi ayirmani yangilaymiz
+        await this.finance.refreshCreditsAfterLesson(
+          tx, groupId, attendances.map((a) => a.student_id), dateKey,
+        );
         return !existing;
       }),
     );

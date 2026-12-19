@@ -87,6 +87,16 @@ export class FinanceService {
     const prev = monthOf(new Date(Date.UTC(y, m - 2, 15)));
     if (prev < monthOf(group.start_date)) return none;
 
+    // O'tgan oyda talaba shu guruh a'zosi bo'lmagan bo'lsa (keyin qo'shilgan), undan pul qaytmaydi
+    const memberships = await tx.studentGroup.findMany({
+      where: { student_id: studentId, group_id: groupId },
+      select: { created_at: true, billing_from: true },
+    });
+    const memberInPrev = memberships.some(
+      (sg) => monthOf(sg.created_at) <= prev && (!sg.billing_from || sg.billing_from <= prev),
+    );
+    if (!memberInPrev) return none;
+
     const b = monthBounds(prev);
     const rows = await tx.attendance.findMany({
       where: {
@@ -123,6 +133,27 @@ export class FinanceService {
       credit_from: prev,
       credit_dates: dates,
     };
+  }
+
+  /** Yo'qlama saqlangandan keyin: shu kun oyining keyingi oyidagi sababli pulni yangilaydi */
+  async refreshCreditsAfterLesson(tx: Tx, groupId: number, studentIds: number[], dateIso: string) {
+    const branchId = currentBranchId();
+    const [y, m] = dateIso.split("-").map(Number);
+    const next = monthOf(new Date(Date.UTC(y, m, 15)));
+    for (const sid of [...new Set(studentIds)]) await this.refreshCredit(tx, branchId, sid, groupId, next);
+  }
+
+  /** Talabaning shu guruhdagi barcha oylik hisoblarida sababli pulni yangilaydi (qo'shilgan sana o'zgarganda) */
+  async refreshStudentCredits(tx: Tx, studentId: number, groupId: number) {
+    const branchId = currentBranchId();
+    const charges = await tx.studentCharge.findMany({
+      where: { student_id: studentId, group_id: groupId },
+      select: { month: true },
+    });
+    for (const c of charges) {
+      if (isPkgKey(c.month)) continue;
+      await this.refreshCredit(tx, branchId, studentId, groupId, c.month);
+    }
   }
 
   /** Oy hisobi bor bo'lsa, undagi sababli darslar pulini qayta hisoblaydi */
@@ -744,11 +775,15 @@ export class FinanceService {
     const rows: Row[] = [];
     for (const c of charges) {
       const cr = await this.creditFor(db, branchId, c.student_id, groupId, month);
+      // Saqlangan sababli pul eskirgan bo'lsa (yo'qlama yoki qo'shilgan sana o'zgargan), to'g'rilab qo'yamiz
+      if (Number(c.credit_amount) !== cr.credit_amount) {
+        await db.studentCharge.update({ where: { id: c.id }, data: { credit_amount: cr.credit_amount } });
+      }
       rows.push({
         student: c.student,
         price: Number(c.price),
         discount: Number(c.discount_amount),
-        credit: Number(c.credit_amount),
+        credit: cr.credit_amount,
         credit_from: cr.credit_from,
         credit_dates: cr.credit_dates,
         paid: this.paidSum(c.payments),
