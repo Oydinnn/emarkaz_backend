@@ -1081,14 +1081,14 @@ export class GroupsService {
   ): Promise<{ status: "off" | "sent" | "edited" | "failed"; error?: string }> {
     const group = await this.prisma.group.findFirst({
       where: { id: groupId },
-      select: { name: true, start_time: true, day_times: true, tg_chat_id: true },
+      select: { name: true, start_time: true, day_times: true, tg_chat_id: true, week_day: true },
     });
     if (!group?.tg_chat_id || !this.telegram.enabled) return { status: "off" };
 
     const lesson = await this.prisma.lesson.findFirst({
       where: { group_id: groupId, lesson_date: lessonDateValue(dateKey) },
       select: {
-        id: true, topic: true, tg_message_id: true,
+        id: true, topic: true, tg_message_id: true, note: true, is_extra: true,
         attendances: {
           select: {
             isPresent: true, excused: true, is_trial: true, late_minutes: true,
@@ -1123,8 +1123,14 @@ export class GroupsService {
       (a, i) => `${i + 1}. ${tgEscape(a.students.full_name)}${a.excused ? " — sababli" : ""}`,
     );
 
+    // Qo'shimcha dars (jadvalda yo'q kun) — saytdagi "qo'shimcha" belgisi bilan bir xil:
+    // oylik kursda "(bepul)", paket kursda shunchaki "Qo'shimcha dars". Izoh ko'rsatiladi,
+    // odatiy dars vaqti bu kunga to'g'ri kelmasligi mumkin — vaqt yozilmaydi
+    const extra = !group.week_day.includes(weekDay);
     const lines = [
-      `📚 <b>${tgEscape(group.name)}</b> — ${d}.${m}.${y}, ${dayUz[weekDay]} ${timeForDay(group, weekDay)}`,
+      `📚 <b>${tgEscape(group.name)}</b> — ${d}.${m}.${y}, ${dayUz[weekDay]}${extra ? "" : ` ${timeForDay(group, weekDay)}`}`,
+      ...(extra ? [lesson.is_extra ? "➕ <b>Qo'shimcha dars (bepul)</b>" : "➕ <b>Qo'shimcha dars</b>"] : []),
+      ...(extra && lesson.note ? [`💬 Izoh: ${tgEscape(lesson.note)}`] : []),
       ...(lesson.topic ? [`📝 Mavzu: ${tgEscape(lesson.topic)}`] : []),
       "",
       `✅ <b>Keldi (${came.length}):</b>`,
