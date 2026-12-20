@@ -13,6 +13,36 @@ export type Period = "week" | "month" | "all";
 const MONTHS = ["Yanvar", "Fevral", "Mart", "Aprel", "May", "Iyun", "Iyul", "Avgust", "Sentabr", "Oktabr", "Noyabr", "Dekabr"];
 export const monthName = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
+// ───────── Oylik Telegram e'loni matnlari ─────────
+/** Natija oyi bo'yicha kirish (bayramlarga mos) */
+const INTRO_BY_MONTH = [
+  "Yangi yil — yangi marralar! Yanvar chempionlarini tabriklaymiz ❄️",
+  "Qishning eng sovuq oyida eng issiq natijalar! 🔥",
+  "Navro'z muborak! Bahor bilan birga yangi g'oliblar 🌷",
+  "Bahor gullaganidek, bilimlar ham gullamoqda 🌸",
+  "O'quv yili yakuniga oz qoldi — eng faollarimiz 🎓",
+  "Yoz keldi, lekin bizning faollar dam olmayapti ☀️",
+  "Yozgi chempionlar! Issiqda ham to'xtamaganlar 🏖",
+  "Yangi o'quv yiliga tayyorgarlik — avgust yetakchilari 📚",
+  "Mustaqillik oyi va yangi o'quv yili muborak! 🇺🇿",
+  "Ustozlar oyi! Ustozlarimizni xursand qilgan talabalar 💐",
+  "Kuz yakunlanmoqda — natijalar esa o'smoqda 🍂",
+  "Yil yakuni! Eng faol talabalarimizni tabriklaymiz 🎄",
+];
+/** Yakun: har oy boshqasi, ketma-ket takrorlanmaydi */
+const OUTROS = [
+  "Yangi oyda kim birinchi bo'ladi? Musobaqa davom etadi! 🔥",
+  "Ro'yxatda bo'lmasangiz, xafa bo'lmang — bu oy sizniki bo'lishi mumkin! ✨",
+  "Darsga keling, vaqtida keling — bonus so'm o'zi yig'iladi 💰",
+  "G'oliblarni tabriklaymiz, qolganlarga omad! 🍀",
+  "Do'konda yangi sovg'alar kutmoqda — bonus yig'ishda davom eting 🎁",
+  "Kichik qadamlar katta natijaga olib keladi. Davom etamiz! 📈",
+  "Sizning ismingiz keyingi oy shu yerda bo'lsin! ⭐",
+  "Ota-onalar, farzandlaringiz bilan faxrlaning! 👏",
+];
+const LINE = "━━━━━━━━━━━━━━";
+const monthIndex = (m: string) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+
 const tz = (key: string) => new Date(`${key}T00:00:00.000+05:00`);
 const nextMonth = (m: string) => {
   const [y, mo] = m.split("-").map(Number);
@@ -300,6 +330,115 @@ export class RatingService {
     return { success: true, month: m, label: monthName(m), data };
   }
 
+  /** Guruh davomati (asosiy darslar, probniysiz) foizda; ma'lumot bo'lmasa null */
+  private async groupAttendance(groupId: number, from: Date, to: Date): Promise<number | null> {
+    const rows = await this.db().attendance.groupBy({
+      by: ["isPresent"],
+      where: {
+        is_trial: false,
+        lesson: { group_id: groupId, status: "active", is_extra: false, lesson_date: { gte: from, lt: to } },
+      },
+      _count: { _all: true },
+    });
+    const total = rows.reduce((a, r) => a + r._count._all, 0);
+    if (!total) return null;
+    const present = rows.find((r) => r.isPresent)?._count._all ?? 0;
+    return Math.round((present / total) * 100);
+  }
+
+  /** Oy nominatsiyasi (oyma-oy aylanadi; natija bo'lmasa keyingisi olinadi) */
+  private async nomination(branchId: number, m: string): Promise<string | null> {
+    const db = this.db();
+    const r = this.range("month", m);
+    const { ids } = await this.members(branchId, "branch");
+    if (!ids.length) return null;
+    // lesson_date — @db.Date (UTC yarim tun)
+    const dFrom = new Date(`${m}-01T00:00:00.000Z`);
+    const dTo = new Date(`${nextMonth(m)}-01T00:00:00.000Z`);
+    const atts = await db.attendance.findMany({
+      where: {
+        student_id: { in: ids }, is_trial: false,
+        lesson: { status: "active", lesson_date: { gte: dFrom, lt: dTo } },
+      },
+      select: {
+        student_id: true, isPresent: true, excused: true, late_minutes: true,
+        lesson: { select: { group_id: true, lesson_date: true } },
+      },
+    });
+
+    const streakNom = async () => {
+      const byKey = new Map<string, typeof atts>();
+      for (const a of atts) {
+        const k = `${a.student_id}:${a.lesson.group_id}`;
+        byKey.set(k, [...(byKey.get(k) ?? []), a]);
+      }
+      let best = { id: 0, n: 0 };
+      for (const [k, list] of byKey) {
+        list.sort((x, y) => x.lesson.lesson_date.getTime() - y.lesson.lesson_date.getTime());
+        let n = 0;
+        let mx = 0;
+        for (const a of list) {
+          if (a.isPresent) mx = Math.max(mx, ++n);
+          else if (!a.excused) n = 0;
+        }
+        if (mx > best.n) best = { id: Number(k.split(":")[0]), n: mx };
+      }
+      if (best.n < 3) return null;
+      const name = (await this.info([best.id])).get(best.id)?.full_name ?? "";
+      return `🔥 <b>Oy nominatsiyasi — eng uzun ketma-ketlik:</b>\n<b>${tgEscape(name)}</b> — ${best.n} ta dars uzluksiz!`;
+    };
+
+    const growthNom = async () => {
+      const pm = prevMonth(m);
+      if (pm < BONUS_START.slice(0, 7)) return null;
+      const pr = this.range("month", pm);
+      const now = await this.scores(ids, null, r.from, r.to);
+      const before = await this.scores(ids, null, pr.from, pr.to);
+      let best = { id: 0, d: 0 };
+      for (const id of ids) {
+        const d = (now.get(id) ?? 0) - (before.get(id) ?? 0);
+        if ((before.get(id) ?? 0) > 0 && d > best.d) best = { id, d };
+      }
+      if (best.d <= 0) return null;
+      const name = (await this.info([best.id])).get(best.id)?.full_name ?? "";
+      return `📈 <b>Oy nominatsiyasi — eng katta o'sish:</b>\n<b>${tgEscape(name)}</b> — o'tgan oyga nisbatan +${best.d.toLocaleString("ru-RU")} ball!`;
+    };
+
+    const punctualNom = async () => {
+      const present = new Set<number>();
+      const late = new Set<number>();
+      for (const a of atts) {
+        if (!a.isPresent) continue;
+        present.add(a.student_id);
+        if ((a.late_minutes ?? 0) > 0) late.add(a.student_id);
+      }
+      const n = [...present].filter((id) => !late.has(id)).length;
+      if (n < 1) return null;
+      return `⏰ <b>Oy nominatsiyasi — aniqlik:</b>\n<b>${n} ta talaba</b> bu oy bir marta ham darsga kech qolmadi! 👏`;
+    };
+
+    const newcomerNom = async () => {
+      const firsts = await db.studentGroup.groupBy({
+        by: ["student_id"], where: { student_id: { in: ids } }, _min: { created_at: true },
+      });
+      const fresh = firsts.filter((f) => f._min.created_at && f._min.created_at >= r.from && f._min.created_at < r.to).map((f) => f.student_id);
+      if (!fresh.length) return null;
+      const sc = await this.scores(fresh, null, r.from, r.to);
+      const top = fresh.map((id) => ({ id, s: sc.get(id) ?? 0 })).sort((a, b) => b.s - a.s)[0];
+      if (!top || top.s <= 0) return null;
+      const name = (await this.info([top.id])).get(top.id)?.full_name ?? "";
+      return `🆕 <b>Oy nominatsiyasi — yangi talabalar orasida eng faoli:</b>\n<b>${tgEscape(name)}</b> — ${top.s.toLocaleString("ru-RU")} ball. Xush kelibsiz! 🤝`;
+    };
+
+    const noms = [streakNom, growthNom, punctualNom, newcomerNom];
+    const start = monthIndex(m) % noms.length;
+    for (let i = 0; i < noms.length; i++) {
+      const text = await noms[(start + i) % noms.length]();
+      if (text) return text;
+    }
+    return null;
+  }
+
   /**
    * Har oy boshida (10:00 dan keyin) o'tgan oy natijalarini guruhlarning Telegram chatiga e'lon qiladi.
    * Har guruhga bir marta (TgNotification orqali).
@@ -315,6 +454,11 @@ export class RatingService {
       select: { id: true, name: true, branch_id: true, tg_chat_id: true, course_id: true, courses: { select: { name: true } } },
     });
     let sent = 0;
+    const branchTop = new Map<number, { id: number; score: number; rank: number }[]>();
+    const branchNom = new Map<number, string | null>();
+    const pr = this.range("month", prevMonth(m));
+    const intro = INTRO_BY_MONTH[Number(m.slice(5, 7)) - 1];
+    const outro = OUTROS[monthIndex(m) % OUTROS.length];
     for (const g of groups) {
       const key = `rating:${g.id}:${m}`;
       const done = await db.tgNotification.findFirst({ where: { kind: "monthly_rating", key, ok: true } });
@@ -324,23 +468,37 @@ export class RatingService {
       const { ids, groupIds } = await this.members(g.branch_id, "group", g.id);
       const top3 = this.rank(ids, await this.scores(ids, groupIds, r.from, r.to)).filter((x) => x.score > 0).slice(0, 3);
       if (!top3.length) continue;
-      const info = await this.info(top3.map((x) => x.id));
-      const champs = (await this.winners(g.branch_id));
+      // Filial bo'yicha top-5 (bir filialdagi guruhlar uchun bir xil, keshlanadi)
+      if (!branchTop.has(g.branch_id)) {
+        const b = await this.members(g.branch_id, "branch");
+        branchTop.set(
+          g.branch_id,
+          this.rank(b.ids, await this.scores(b.ids, b.groupIds, r.from, r.to)).filter((x) => x.score > 0).slice(0, 5),
+        );
+      }
+      const top5 = branchTop.get(g.branch_id)!;
+      const info = await this.info([...new Set([...top3, ...top5].map((x) => x.id))]);
       const medal = ["🥇", "🥈", "🥉"];
-      const lines = top3.map(
-        (x) => `${medal[x.rank - 1] ?? "🏅"} <b>${tgEscape(info.get(x.id)?.full_name ?? "")}</b> — ${x.score.toLocaleString("ru-RU")} ball`,
-      );
-      const courseChamp = [...champs.entries()]
-        .filter(([, w]) => w.some((x) => x.month === m && x.course === g.courses.name))
-        .map(([id]) => id);
-      const champInfo = await this.info(courseChamp);
-      const champText = courseChamp.length
-        ? `\n\n🏆 <b>${tgEscape(g.courses.name)}</b> kursining ${MONTHS[Number(m.slice(5, 7)) - 1].toLowerCase()} oyi g'olibi: ` +
-          courseChamp.map((id) => `<b>${tgEscape(champInfo.get(id)?.full_name ?? "")}</b>`).join(", ")
-        : "";
+      const line = (x: { id: number; score: number; rank: number }) =>
+        `${medal[x.rank - 1] ?? `${x.rank}.`} <b>${tgEscape(info.get(x.id)?.full_name ?? "")}</b> — ${x.score.toLocaleString("ru-RU")} ball`;
+      if (!branchNom.has(g.branch_id)) branchNom.set(g.branch_id, await this.nomination(g.branch_id, m));
+      const nom = branchNom.get(g.branch_id);
+
+      // Guruh davomati va o'tgan oy bilan solishtirish
+      const att = await this.groupAttendance(g.id, r.from, r.to);
+      const attPrev = await this.groupAttendance(g.id, pr.from, pr.to);
+      let attLine = "";
+      if (att !== null) {
+        const arrow = attPrev === null ? "" : att > attPrev ? " ⬆️" : att < attPrev ? " ⬇️" : " ➡️";
+        attLine = `\n📊 Guruh davomati: <b>${att}%</b>${arrow}${attPrev !== null ? ` (o'tgan oy ${attPrev}%)` : ""}\n`;
+      }
+
       const html =
-        `🎉 <b>${monthName(m)}</b> oyi natijalari\n<b>${tgEscape(g.name)}</b> guruhi\n\n${lines.join("\n")}${champText}\n\n` +
-        `Barchaga rahmat! Darslarga qatnashib, bonus so'm yig'ishda davom eting 💪`;
+        `🎉 <b>${monthName(m).toUpperCase()} — OY YAKUNLARI</b>\n${intro}\n\n` +
+        `${LINE}\n👥 <b>${tgEscape(g.name)}</b> guruhining top-3 faol talabalari:\n\n${top3.map(line).join("\n")}\n${attLine}\n` +
+        `${LINE}\n🏆 <b>Butun filial bo'yicha top-5 eng faol talabalarimiz:</b>\n\n${top5.map(line).join("\n")}\n\n` +
+        (nom ? `${LINE}\n${nom}\n\n` : "") +
+        outro;
       try {
         await this.tg.sendMessage(g.tg_chat_id!, html);
         await db.tgNotification.create({
