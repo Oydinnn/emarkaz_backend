@@ -151,6 +151,7 @@ model Student {
   discounts          Discount[]
   attendanceComments AttendanceComment[]
   bonuses            BonusTransaction[]
+  shopOrders         ShopOrder[]
 }
 
 model Teacher {
@@ -694,6 +695,7 @@ enum BonusKind {
   MONTH_PERFECT  // oyda birorta dars qoldirmagan (avtomatik)
   MONTH_PUNCTUAL // oyda hech kech qolmagan (avtomatik)
   MANUAL         // admin qo'lda bergan yoki ayirgan
+  PURCHASE       // do'kondan xarid (manfiy) yoki bekor qilinganda qaytarilgan (musbat)
 }
 
 /// Bonus so'm harakatlari (faqat do'konda ishlatiladi, oylik to'lovga o'tmaydi).
@@ -715,4 +717,53 @@ model BonusTransaction {
 
   @@index([student_id, created_at])
   @@index([branch_id])
+}
+
+/// Do'kon mahsuloti (narxi bonus so'mda)
+model ShopItem {
+  id          Int      @id @default(autoincrement())
+  branch_id   Int
+  name        String
+  description String?
+  photo       String?
+  price       Int
+  /// Qolgan soni. null — cheklanmagan
+  stock       Int?
+  /// false — yashirin (talabaga ko'rinmaydi). Mahsulot o'chirilmaydi
+  is_active   Boolean  @default(true)
+  created_at  DateTime @default(now())
+  update_at   DateTime @updatedAt
+
+  orders ShopOrder[]
+
+  @@index([branch_id])
+}
+
+enum ShopOrderStatus {
+  PENDING   // kutilmoqda
+  DELIVERED // berildi
+  CANCELLED // bekor qilindi (bonus qaytarildi)
+}
+
+/// Talabaning do'kondagi buyurtmasi
+model ShopOrder {
+  id            Int             @id @default(autoincrement())
+  branch_id     Int
+  student_id    Int
+  item_id       Int
+  /// Sotib olingan paytdagi narx
+  price         Int
+  status        ShopOrderStatus @default(PENDING)
+  cancel_reason String?
+  /// Kim bekor qilgan: STUDENT yoki ADMIN
+  cancelled_by  String?
+  handled_by    Int?
+  handled_at    DateTime?
+  created_at    DateTime        @default(now())
+
+  item    ShopItem @relation(fields: [item_id], references: [id])
+  student Student  @relation(fields: [student_id], references: [id], onDelete: Cascade)
+
+  @@index([branch_id, status])
+  @@index([student_id])
 }
