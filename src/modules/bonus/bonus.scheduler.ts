@@ -1,5 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
 import { BonusService } from "./bonus.service";
+import { RatingService } from "./rating.service";
+import { tashkentNow } from "src/common/utils/lesson-time";
 
 /**
  * Server yoqilganda va har soatda bonuslarni qayta hisoblaydi:
@@ -11,7 +13,7 @@ export class BonusScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
 
-  constructor(private bonus: BonusService) {}
+  constructor(private bonus: BonusService, private rating: RatingService) {}
 
   onApplicationBootstrap() {
     if (process.env.BONUS_SCHEDULER === "false") return;
@@ -29,6 +31,12 @@ export class BonusScheduler implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       const n = await this.bonus.recomputeAll();
       this.logger.log(`Bonuslar qayta hisoblandi: ${n} ta talaba-guruh`);
+      // Oy boshida (1-3 kunlari, 10:00 dan keyin) o'tgan oy natijalari Telegram guruhlariga e'lon qilinadi
+      const now = tashkentNow();
+      if (Number(now.dateKey.slice(8, 10)) <= 3 && now.minutes >= 10 * 60) {
+        const sent = await this.rating.announceMonth();
+        if (sent) this.logger.log(`Oylik reyting e'lon qilindi: ${sent} ta guruh`);
+      }
     } catch (e: any) {
       this.logger.warn(`Bonus hisoblash xatosi: ${e?.message ?? e}`);
     } finally {

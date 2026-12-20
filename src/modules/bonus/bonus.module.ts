@@ -3,11 +3,12 @@ import { PrismaModule } from "src/core/database/prisma.module";
 import { BonusController } from "./bonus.controller";
 import { BonusService } from "./bonus.service";
 import { BonusScheduler } from "./bonus.scheduler";
+import { RatingService } from "./rating.service";
 
 @Module({
   imports: [PrismaModule],
   controllers: [BonusController],
-  providers: [BonusService, BonusScheduler],
-  exports: [BonusService],
+  providers: [BonusService, BonusScheduler, RatingService],
+  exports: [BonusService, RatingService],
 })
 export class BonusModule {}
