@@ -4,9 +4,10 @@ import { BranchOwnerGuard } from "src/common/guards/branch-owner.guard";
 import { FinanceController } from "./finance.controller";
 import { FinanceService } from "./finance.service";
 import { ReminderScheduler } from "./reminder.scheduler";
+import { BonusModule } from "src/modules/bonus/bonus.module";
 
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, BonusModule],
   controllers: [FinanceController],
   providers: [FinanceService, BranchOwnerGuard, ReminderScheduler],
   exports: [FinanceService],

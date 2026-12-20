@@ -150,6 +150,7 @@ model Student {
   charges            StudentCharge[]
   discounts          Discount[]
   attendanceComments AttendanceComment[]
+  bonuses            BonusTransaction[]
 }
 
 model Teacher {
@@ -684,4 +685,34 @@ model TgNotification {
 
   @@index([branch_id])
   @@index([student_id, kind, key])
+}
+
+/// Bonus so'm turi
+enum BonusKind {
+  ATTENDANCE     // darsga kelgani uchun (avtomatik)
+  STREAK         // ketma-ket kelgani uchun (avtomatik)
+  MONTH_PERFECT  // oyda birorta dars qoldirmagan (avtomatik)
+  MONTH_PUNCTUAL // oyda hech kech qolmagan (avtomatik)
+  MANUAL         // admin qo'lda bergan yoki ayirgan
+}
+
+/// Bonus so'm harakatlari (faqat do'konda ishlatiladi, oylik to'lovga o'tmaydi).
+/// Balans = amount yig'indisi. Avtomatik yozuvlar source_key orqali qayta hisoblanadi.
+model BonusTransaction {
+  id         Int       @id @default(autoincrement())
+  branch_id  Int
+  student_id Int
+  group_id   Int?
+  amount     Int
+  kind       BonusKind
+  /// Avtomatik yozuvning kaliti (masalan att:123). MANUAL uchun null
+  source_key String?   @unique
+  note       String?
+  created_by Int?
+  created_at DateTime  @default(now())
+
+  student Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
+
+  @@index([student_id, created_at])
+  @@index([branch_id])
 }

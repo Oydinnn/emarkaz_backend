@@ -16,6 +16,7 @@ import { assertWithinLessonTime, lessonDateValue, tashkentDateKey, tashkentNow, 
 import { retryOnUniqueViolation } from "src/common/utils/unique-retry";
 import { TelegramService, tgEscape } from "src/common/telegram/telegram.service";
 import { FinanceService } from "../finance/finance.service";
+import { BonusService } from "../bonus/bonus.service";
 
 
 import { assertGroupRules, normalizeDayTimes } from "./group-checks";
@@ -26,6 +27,7 @@ export class GroupsService {
     private prisma: PrismaService,
     private telegram: TelegramService,
     private finance: FinanceService,
+    private bonus: BonusService,
   ) {}
 
 
@@ -687,6 +689,7 @@ export class GroupsService {
         },
       });
     });
+    await this.bonus.recomputeSafe([studentId], groupId);
     return {
       success: true,
       message: before.length
@@ -1054,6 +1057,9 @@ export class GroupsService {
         return !existing;
       }),
     );
+
+    // Bonus so'm: darsga kelish va ketma-ketlik qayta hisoblanadi
+    await this.bonus.recomputeSafe(attendances.map((a) => a.student_id), groupId);
 
     const telegram = await this.sendLessonToTelegram(groupId, dateKey);
     const result = await this.getLessonByDate(groupId, dateKey);

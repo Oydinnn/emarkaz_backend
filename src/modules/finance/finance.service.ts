@@ -7,6 +7,7 @@ import { currentBranchId, tenantStorage } from "src/common/tenant/tenant.context
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { discountAmount, earned, monthBounds, plannedLessonCount } from "./finance.calc";
 import { TelegramNotifyService, money, periodLabel } from "src/common/telegram/telegram-notify.service";
+import { BonusService } from "src/modules/bonus/bonus.service";
 import { tgEscape } from "src/common/telegram/telegram.service";
 import {
   ApprovePayrollDto, CreateDiscountDto, CreateLessonCancelDto, CreatePaymentDto, SetExcusedDto, SetRateDto,
@@ -39,7 +40,11 @@ const activeDiscountWhere = (month: string) => ({
  */
 @Injectable()
 export class FinanceService {
-  constructor(private prisma: PrismaService, private notify: TelegramNotifyService) {}
+  constructor(
+    private prisma: PrismaService,
+    private notify: TelegramNotifyService,
+    private bonus: BonusService,
+  ) {}
 
   /** Bir filialdagi pul amallari navbat bilan bajariladi (parallel to'lov yoki tasdiqlash buzmasin) */
   private transaction<T>(branchId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
@@ -1587,7 +1592,7 @@ export class FinanceService {
   /** Kelgan talabaning darsini probniy (bepul) qilish. Admin yoki shu guruh ustozi. */
   async setTrial(dto: SetTrialDto, actor: Actor) {
     const branchId = currentBranchId();
-    return this.transaction(branchId, async (tx) => {
+    const res = await this.transaction(branchId, async (tx) => {
       await this.loadGroup(tx, branchId, dto.group_id);
       if (actor.role === Role.TEACHER) {
         const own = await tx.groupTeacher.findFirst({ where: { group_id: dto.group_id, teacher_id: actor.id } });
@@ -1608,12 +1613,15 @@ export class FinanceService {
       await this.audit(tx, branchId, actor, "attendance.trial", "Attendance", att.id, att, updated);
       return { success: true, message: dto.is_trial ? "Probniy dars deb belgilandi" : "Oddiy dars qilindi" };
     });
+    // Probniy darsga bonus berilmaydi — qayta hisoblaymiz
+    await this.bonus.recomputeSafe([dto.student_id], dto.group_id);
+    return res;
   }
 
   // ───────── Sababli yo'qlama ─────────
   async setExcused(dto: SetExcusedDto, actor: Actor) {
     const branchId = currentBranchId();
-    return this.transaction(branchId, async (tx) => {
+    const res = await this.transaction(branchId, async (tx) => {
       await this.loadGroup(tx, branchId, dto.group_id);
       const lesson = await tx.lesson.findFirst({
         where: { group_id: dto.group_id, lesson_date: new Date(`${dto.date}T00:00:00.000Z`) },
@@ -1637,6 +1645,9 @@ export class FinanceService {
       await this.refreshCredit(tx, branchId, dto.student_id, dto.group_id, monthOf(new Date(Date.UTC(y, m, 15))));
       return { success: true, message: dto.excused ? "Sababli deb belgilandi" : "Sababsiz deb belgilandi" };
     });
+    // Sababli kelmaslik ketma-ketlikni buzmaydi — bonusni qayta hisoblaymiz
+    await this.bonus.recomputeSafe([dto.student_id], dto.group_id);
+    return res;
   }
 
   /** Stavkasi bor guruhlarda shu oyning hali yaratilmagan hisoblarini yaratadi */

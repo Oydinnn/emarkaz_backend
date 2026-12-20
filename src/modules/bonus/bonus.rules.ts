@@ -1,0 +1,30 @@
+/** Bonus so'm qoidalari — miqdorlarni shu yerda o'zgartiring */
+export const BONUS_START = "2026-12-01"; // shu kundan boshlab hisoblanadi
+
+export const BONUS = {
+  PRESENT: 100, // darsga vaqtida keldi (qo'shimcha dars ham)
+  LATE: 50, // darsga keldi, lekin kech qoldi
+  STREAK: { 5: 200, 10: 500, 20: 1000 } as Record<number, number>,
+  STREAK_EVERY_AFTER_20: 1000, // 20 dan keyin har 20 ta darsda (40, 60, ...)
+  MONTH_PERFECT: 500, // oyda birorta dars qoldirmagan
+  MONTH_PUNCTUAL: 300, // oyda hech kech qolmagan
+};
+
+/** n ta ketma-ket darsda beriladigan bonus (0 — yo'q) */
+export function streakReward(n: number): number {
+  if (BONUS.STREAK[n]) return BONUS.STREAK[n];
+  if (n > 20 && n % 20 === 0) return BONUS.STREAK_EVERY_AFTER_20;
+  return 0;
+}
+
+/** Talabaga ko'rsatiladigan qoidalar */
+export const BONUS_RULES = [
+  { text: "Darsga vaqtida keldingiz", amount: BONUS.PRESENT },
+  { text: "Darsga keldingiz, lekin kech qoldingiz", amount: BONUS.LATE },
+  { text: "Qo'shimcha darsga keldingiz", amount: BONUS.PRESENT },
+  { text: "🔥 5 ta dars ketma-ket", amount: BONUS.STREAK[5] },
+  { text: "🔥 10 ta dars ketma-ket", amount: BONUS.STREAK[10] },
+  { text: "🔥 20 ta dars ketma-ket (keyin har 20 tada)", amount: BONUS.STREAK[20] },
+  { text: "Oyda birorta ham dars qoldirmadingiz", amount: BONUS.MONTH_PERFECT },
+  { text: "Oyda hech qachon kech qolmadingiz", amount: BONUS.MONTH_PUNCTUAL },
+];
