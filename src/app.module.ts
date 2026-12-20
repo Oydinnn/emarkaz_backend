@@ -29,6 +29,7 @@ import { LessonPlanModule } from './modules/lesson-plan/lesson-plan.module';
 import { FinanceModule } from './modules/finance/finance.module';
 import { BonusModule } from './modules/bonus/bonus.module';
 import { ShopModule } from './modules/shop/shop.module';
+import { ExamsModule } from './modules/exams/exams.module';
 import { TelegramModule } from './common/telegram/telegram.module';
 
 @Module({
@@ -96,6 +97,7 @@ import { TelegramModule } from './common/telegram/telegram.module';
     AttendanceModule,
     BonusModule,
     ShopModule,
+    ExamsModule,
     HomeworkModule,
     SeederModule,
     FilesModule,

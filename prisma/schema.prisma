@@ -152,6 +152,7 @@ model Student {
   attendanceComments AttendanceComment[]
   bonuses            BonusTransaction[]
   shopOrders         ShopOrder[]
+  examResults        ExamResult[]
 }
 
 model Teacher {
@@ -255,6 +256,7 @@ model Group {
   lessonPlans LessonPlan[]
   lessonCancels LessonCancel[]
   attendanceComments AttendanceComment[]
+  exams              Exam[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -696,6 +698,7 @@ enum BonusKind {
   MONTH_PUNCTUAL // oyda hech kech qolmagan (avtomatik)
   MANUAL         // admin qo'lda bergan yoki ayirgan
   PURCHASE       // do'kondan xarid (manfiy) yoki bekor qilinganda qaytarilgan (musbat)
+  EXAM           // imtihon natijasi uchun (90+ / 75+)
 }
 
 /// Bonus so'm harakatlari (faqat do'konda ishlatiladi, oylik to'lovga o'tmaydi).
@@ -765,5 +768,68 @@ model ShopOrder {
   student Student  @relation(fields: [student_id], references: [id], onDelete: Cascade)
 
   @@index([branch_id, status])
+  @@index([student_id])
+}
+
+enum ExamMode {
+  OFFLINE // markazda: ustoz ball qo'yadi
+  ONLINE  // talaba javob (fayl/havola) yuboradi, ustoz baholaydi
+}
+
+enum ExamResultStatus {
+  SUBMITTED // talaba yubordi, tekshirish kutilmoqda
+  RETURNED  // ustoz qayta ishlashga qaytardi
+  GRADED    // baholandi
+}
+
+/// Guruh imtihoni (100 ballik, o'tish bali sozlanadi)
+model Exam {
+  id           Int      @id @default(autoincrement())
+  branch_id    Int
+  group_id     Int
+  title        String
+  description  String?
+  mode         ExamMode @default(OFFLINE)
+  start_at     DateTime
+  end_at       DateTime
+  max_score    Int      @default(100)
+  pass_score   Int      @default(60)
+  /// false — o'chirilgan (yashirin)
+  is_active    Boolean  @default(true)
+  created_by   Int?
+  created_role String?
+  created_at   DateTime @default(now())
+  update_at    DateTime @updatedAt
+
+  group   Group        @relation(fields: [group_id], references: [id])
+  results ExamResult[]
+
+  @@index([group_id])
+  @@index([branch_id])
+}
+
+/// Talabaning imtihon natijasi / javobi
+model ExamResult {
+  id           Int              @id @default(autoincrement())
+  branch_id    Int
+  exam_id      Int
+  student_id   Int
+  status       ExamResultStatus
+  answer_text  String?
+  answer_link  String?
+  file         String?
+  submitted_at DateTime?
+  score        Int?
+  comment      String?
+  graded_by    Int?
+  graded_role  String?
+  graded_at    DateTime?
+  created_at   DateTime         @default(now())
+  update_at    DateTime         @updatedAt
+
+  exam    Exam    @relation(fields: [exam_id], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [student_id], references: [id], onDelete: Cascade)
+
+  @@unique([exam_id, student_id])
   @@index([student_id])
 }

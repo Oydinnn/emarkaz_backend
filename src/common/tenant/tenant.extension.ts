@@ -41,6 +41,8 @@ export const TENANT_MODELS: Record<string, Rule> = {
   BonusTransaction: { kind: 'direct' },
   ShopItem: { kind: 'direct' },
   ShopOrder: { kind: 'direct' },
+  Exam: { kind: 'direct' },
+  ExamResult: { kind: 'direct' },
 };
 
 const GLOBAL_MODELS = new Set(['Branch', 'TgChat']);

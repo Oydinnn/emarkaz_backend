@@ -9,7 +9,17 @@ export const BONUS = {
   MONTH_PERFECT: 500, // oyda birorta dars qoldirmagan
   MONTH_PUNCTUAL: 300, // oyda hech kech qolmagan
   TEACHER_MAX: 100, // ustoz bir martada beradigan eng ko'p bonus (kuniga 1 marta, faqat o'z guruhida)
+  EXAM_90: 300, // imtihondan 90 va undan yuqori ball
+  EXAM_75: 150, // imtihondan 75-89 ball
 };
+
+/** Imtihon balli uchun bonus (100 ballik shkalaga keltiriladi) */
+export function examReward(score: number, max = 100): number {
+  const p = (score / max) * 100;
+  if (p >= 90) return BONUS.EXAM_90;
+  if (p >= 75) return BONUS.EXAM_75;
+  return 0;
+}
 
 /** n ta ketma-ket darsda beriladigan bonus (0 — yo'q) */
 export function streakReward(n: number): number {
@@ -28,4 +38,6 @@ export const BONUS_RULES = [
   { text: "🔥 20 ta dars ketma-ket (keyin har 20 tada)", amount: BONUS.STREAK[20] },
   { text: "Oyda birorta ham dars qoldirmadingiz", amount: BONUS.MONTH_PERFECT },
   { text: "Oyda hech qachon kech qolmadingiz", amount: BONUS.MONTH_PUNCTUAL },
+  { text: "Imtihondan 90+ ball oldingiz", amount: BONUS.EXAM_90 },
+  { text: "Imtihondan 75–89 ball oldingiz", amount: BONUS.EXAM_75 },
 ];
