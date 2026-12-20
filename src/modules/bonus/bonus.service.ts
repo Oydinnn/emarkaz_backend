@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { BonusKind } from "@prisma/client";
 import { PrismaService } from "src/core/database/prisma.service";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
@@ -215,6 +215,79 @@ export class BonusService {
         history,
       },
     };
+  }
+
+  /** Guruh talabalari: balans va shu guruhdagi ketma-ketlik (ustoz/admin uchun) */
+  async groupSummary(groupId: number, actor: { id: number; role: string }) {
+    const db = this.prisma.$raw();
+    const group = await db.group.findUnique({ where: { id: groupId }, select: { id: true, branch_id: true } });
+    if (!group) throw new NotFoundException("Guruh topilmadi");
+    if (actor.role === "TEACHER") {
+      const own = await db.groupTeacher.findFirst({ where: { group_id: groupId, teacher_id: actor.id, status: "active" } });
+      if (!own) throw new ForbiddenException("Siz bu guruhning ustozi emassiz");
+    }
+    const members = await db.studentGroup.findMany({ where: { group_id: groupId }, select: { student_id: true } });
+    const ids = [...new Set(members.map((m) => m.student_id))];
+    const sums = await db.bonusTransaction.groupBy({
+      by: ["student_id"], where: { student_id: { in: ids } }, _sum: { amount: true },
+    });
+    const bal = new Map(sums.map((s) => [s.student_id, s._sum.amount ?? 0]));
+    const today = tashkentDateKey(new Date());
+    const given = await db.bonusTransaction.findMany({
+      where: { source_key: { in: ids.map((id) => `tbonus:${id}:${groupId}:${today}`) } },
+      select: { student_id: true },
+    });
+    const givenToday = new Set(given.map((g) => g.student_id));
+    const data: Record<number, { balance: number; streak: number; given_today: boolean }> = {};
+    for (const id of ids) {
+      const s = this.walkStreak(await this.records(id, groupId));
+      data[id] = { balance: bal.get(id) ?? 0, streak: s.current, given_today: givenToday.has(id) };
+    }
+    return { success: true, data, teacher_max: BONUS.TEACHER_MAX };
+  }
+
+  /** Ustoz o'z guruhidagi talabaga bonus beradi: 1..100, izoh bilan, kuniga 1 marta, ayira olmaydi */
+  async teacherGive(
+    dto: { group_id: number; student_id: number; amount: number; note: string },
+    teacher: { id: number; role: string },
+  ) {
+    const db = this.prisma.$raw();
+    if (dto.amount < 1 || dto.amount > BONUS.TEACHER_MAX) {
+      throw new BadRequestException(`Ustoz bir martada 1 dan ${BONUS.TEACHER_MAX} gacha bonus bera oladi`);
+    }
+    const own = await db.groupTeacher.findFirst({
+      where: { group_id: dto.group_id, teacher_id: teacher.id, status: "active" },
+      select: { group: { select: { name: true, branch_id: true } }, teacher: { select: { full_name: true } } },
+    });
+    if (!own) throw new ForbiddenException("Siz bu guruhning ustozi emassiz");
+    const member = await db.studentGroup.findFirst({
+      where: { group_id: dto.group_id, student_id: dto.student_id, status: "active" },
+      select: { id: true },
+    });
+    if (!member) throw new BadRequestException("Talaba bu guruhda emas");
+
+    const today = tashkentDateKey(new Date());
+    const key = `tbonus:${dto.student_id}:${dto.group_id}:${today}`;
+    const exists = await db.bonusTransaction.findUnique({ where: { source_key: key }, select: { id: true } });
+    if (exists) throw new BadRequestException("Bu talabaga bugun bonus berilgan (kuniga 1 marta)");
+
+    const note = `Ustoz ${own.teacher.full_name}: ${dto.note.trim()} · ${own.group.name}`;
+    return db.$transaction(async (tx) => {
+      const row = await tx.bonusTransaction.create({
+        data: {
+          branch_id: own.group.branch_id, student_id: dto.student_id, group_id: dto.group_id,
+          amount: dto.amount, kind: "MANUAL", source_key: key, note, created_by: teacher.id,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: own.group.branch_id, actor_id: teacher.id, actor_role: teacher.role,
+          action: "bonus.teacher", entity: "BonusTransaction", entity_id: row.id,
+          after: { student_id: dto.student_id, group_id: dto.group_id, amount: dto.amount, note },
+        },
+      });
+      return { success: true, message: `${dto.amount} bonus so'm berildi` };
+    });
   }
 
   /** Admin qo'lda beradi yoki ayiradi */

@@ -8,6 +8,7 @@ export const BONUS = {
   STREAK_EVERY_AFTER_20: 1000, // 20 dan keyin har 20 ta darsda (40, 60, ...)
   MONTH_PERFECT: 500, // oyda birorta dars qoldirmagan
   MONTH_PUNCTUAL: 300, // oyda hech kech qolmagan
+  TEACHER_MAX: 100, // ustoz bir martada beradigan eng ko'p bonus (kuniga 1 marta, faqat o'z guruhida)
 };
 
 /** n ta ketma-ket darsda beriladigan bonus (0 — yo'q) */

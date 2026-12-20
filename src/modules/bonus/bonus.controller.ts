@@ -8,6 +8,7 @@ import { Roles } from "src/common/decorators/role";
 import { PrismaService } from "src/core/database/prisma.service";
 import { BonusService } from "./bonus.service";
 import { ManualBonusDto } from "./dto/manual-bonus.dto";
+import { TeacherBonusDto } from "./dto/teacher-bonus.dto";
 
 @ApiBearerAuth()
 @Controller("bonus")
@@ -26,6 +27,25 @@ export class BonusController {
   @Get("my")
   my(@Req() req: Request) {
     return this.bonus.summary(req["user"].id);
+  }
+
+  @ApiOperation({ summary: `Guruh talabalarining bonusi ${Role.SUPERADMIN}, ${Role.ADMIN}, ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @Get("groups/:groupId")
+  async group(@Param("groupId", ParseIntPipe) groupId: number, @Req() req: Request) {
+    // Admin faqat o'z filialidagi guruhni ko'radi (tenant filtri)
+    const g = await this.prisma.group.findFirst({ where: { id: groupId }, select: { id: true } });
+    if (!g) throw new NotFoundException("Guruh topilmadi");
+    return this.bonus.groupSummary(groupId, req["user"]);
+  }
+
+  @ApiOperation({ summary: `Ustoz bonus beradi (1..100, kuniga 1 marta) ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.TEACHER)
+  @Post("teacher")
+  teacherGive(@Body() dto: TeacherBonusDto, @Req() req: Request) {
+    return this.bonus.teacherGive(dto, req["user"]);
   }
 
   @ApiOperation({ summary: `Talabaning bonus so'mlari ${Role.SUPERADMIN}, ${Role.ADMIN}` })
