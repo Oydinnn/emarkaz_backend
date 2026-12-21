@@ -102,6 +102,14 @@ export class BonusController {
     return this.bonus.teacherGive(dto, req["user"]);
   }
 
+  @ApiOperation({ summary: `Ustoz jazo sifatida ayiradi (1..100, izoh bilan, kuniga 1 marta) ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.TEACHER)
+  @Post("teacher/penalty")
+  teacherPenalty(@Body() dto: TeacherBonusDto, @Req() req: Request) {
+    return this.bonus.teacherPenalty(dto, req["user"]);
+  }
+
   @ApiOperation({ summary: `Talabaning bonus so'mlari ${Role.SUPERADMIN}, ${Role.ADMIN}` })
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(Role.SUPERADMIN, Role.ADMIN)

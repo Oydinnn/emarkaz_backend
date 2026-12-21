@@ -234,14 +234,22 @@ export class BonusService {
     const bal = new Map(sums.map((s) => [s.student_id, s._sum.amount ?? 0]));
     const today = tashkentDateKey(new Date());
     const given = await db.bonusTransaction.findMany({
-      where: { source_key: { in: ids.map((id) => `tbonus:${id}:${groupId}:${today}`) } },
-      select: { student_id: true },
+      where: {
+        source_key: {
+          in: ids.flatMap((id) => [`tbonus:${id}:${groupId}:${today}`, `tpen:${id}:${groupId}:${today}`]),
+        },
+      },
+      select: { student_id: true, source_key: true },
     });
-    const givenToday = new Set(given.map((g) => g.student_id));
-    const data: Record<number, { balance: number; streak: number; given_today: boolean }> = {};
+    const givenToday = new Set(given.filter((g) => g.source_key!.startsWith("tbonus:")).map((g) => g.student_id));
+    const penaltyToday = new Set(given.filter((g) => g.source_key!.startsWith("tpen:")).map((g) => g.student_id));
+    const data: Record<number, { balance: number; streak: number; given_today: boolean; penalized_today: boolean }> = {};
     for (const id of ids) {
       const s = this.walkStreak(await this.records(id, groupId));
-      data[id] = { balance: bal.get(id) ?? 0, streak: s.current, given_today: givenToday.has(id) };
+      data[id] = {
+        balance: bal.get(id) ?? 0, streak: s.current,
+        given_today: givenToday.has(id), penalized_today: penaltyToday.has(id),
+      };
     }
     return { success: true, data, teacher_max: BONUS.TEACHER_MAX };
   }
@@ -287,6 +295,59 @@ export class BonusService {
         },
       });
       return { success: true, message: `${dto.amount} bonus so'm berildi` };
+    });
+  }
+
+  /** Ustoz jazo sifatida ayiradi: 1..100, izoh majburiy, kuniga 1 marta, balans minusga tushmaydi */
+  async teacherPenalty(
+    dto: { group_id: number; student_id: number; amount: number; note: string },
+    teacher: { id: number; role: string },
+  ) {
+    const db = this.prisma.$raw();
+    if (dto.amount < 1 || dto.amount > BONUS.TEACHER_MAX) {
+      throw new BadRequestException(`Ustoz bir martada 1 dan ${BONUS.TEACHER_MAX} gacha ayira oladi`);
+    }
+    if (dto.note.trim().length < 5) throw new BadRequestException("Sababini yozing (kamida 5 ta belgi)");
+    const own = await db.groupTeacher.findFirst({
+      where: { group_id: dto.group_id, teacher_id: teacher.id, status: "active" },
+      select: { group: { select: { name: true, branch_id: true } }, teacher: { select: { full_name: true } } },
+    });
+    if (!own) throw new ForbiddenException("Siz bu guruhning ustozi emassiz");
+    const member = await db.studentGroup.findFirst({
+      where: { group_id: dto.group_id, student_id: dto.student_id, status: "active" },
+      select: { id: true },
+    });
+    if (!member) throw new BadRequestException("Talaba bu guruhda emas");
+
+    const today = tashkentDateKey(new Date());
+    const key = `tpen:${dto.student_id}:${dto.group_id}:${today}`;
+    const note = `Jazo · Ustoz ${own.teacher.full_name}: ${dto.note.trim()} · ${own.group.name}`;
+    return db.$transaction(async (tx) => {
+      // Balans bir vaqtda ikki marta sarflanmasin (do'kon xaridi bilan ham)
+      await tx.$queryRaw`SELECT id FROM "Student" WHERE id = ${dto.student_id} FOR UPDATE`;
+      const exists = await tx.bonusTransaction.findUnique({ where: { source_key: key }, select: { id: true } });
+      if (exists) throw new BadRequestException("Bu talabadan bugun ayirilgan (kuniga 1 marta)");
+      const agg = await tx.bonusTransaction.aggregate({ where: { student_id: dto.student_id }, _sum: { amount: true } });
+      const balance = agg._sum.amount ?? 0;
+      if (balance < dto.amount) {
+        throw new BadRequestException(
+          balance > 0 ? `Balansda faqat ${balance} bonus so'm bor` : "Talabaning balansi bo'sh, ayirib bo'lmaydi",
+        );
+      }
+      const row = await tx.bonusTransaction.create({
+        data: {
+          branch_id: own.group.branch_id, student_id: dto.student_id, group_id: dto.group_id,
+          amount: -dto.amount, kind: "MANUAL", source_key: key, note, created_by: teacher.id,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: own.group.branch_id, actor_id: teacher.id, actor_role: teacher.role,
+          action: "bonus.teacher.penalty", entity: "BonusTransaction", entity_id: row.id,
+          after: { student_id: dto.student_id, group_id: dto.group_id, amount: -dto.amount, note },
+        },
+      });
+      return { success: true, message: `${dto.amount} bonus so'm ayirildi` };
     });
   }
 
