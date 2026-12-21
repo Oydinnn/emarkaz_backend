@@ -8,13 +8,19 @@ import { Roles } from "src/common/decorators/role";
 import { PrismaService } from "src/core/database/prisma.service";
 import { BonusService } from "./bonus.service";
 import { RatingService } from "./rating.service";
+import { BirthdayService } from "./birthday.service";
 import { ManualBonusDto } from "./dto/manual-bonus.dto";
 import { TeacherBonusDto } from "./dto/teacher-bonus.dto";
 
 @ApiBearerAuth()
 @Controller("bonus")
 export class BonusController {
-  constructor(private bonus: BonusService, private prisma: PrismaService, private ratings: RatingService) {}
+  constructor(
+    private bonus: BonusService,
+    private prisma: PrismaService,
+    private ratings: RatingService,
+    private birthdays: BirthdayService,
+  ) {}
 
   /** Admin faqat o'z filialidagi talabani ko'radi (tenant filtri) */
   private async ensureStudent(id: number) {
@@ -59,6 +65,14 @@ export class BonusController {
   @Get("top")
   top(@Req() req: Request) {
     return this.ratings.top(req["user"], 5);
+  }
+
+  @ApiOperation({ summary: `Bugun va shu hafta tug'ilgan kunlar ${Role.SUPERADMIN}, ${Role.ADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get("birthdays")
+  birthdaysList() {
+    return this.birthdays.upcoming(7);
   }
 
   @ApiOperation({ summary: `O'tgan oy g'oliblari (har kurs 1-o'rni) ${Role.SUPERADMIN}, ${Role.ADMIN}` })

@@ -139,7 +139,11 @@ export class RatingService {
     if (!ids.length) return new Map<number, number>();
     const where: Prisma.BonusTransactionWhereInput = {
       student_id: { in: ids }, kind: { not: "PURCHASE" }, created_at: { gte: from, lt: to },
-      ...(groupIds ? { OR: [{ group_id: { in: groupIds } }, { group_id: null }] } : {}),
+      // Tug'ilgan kun sovg'asi reytingga kirmaydi
+      AND: [
+        { OR: [{ source_key: null }, { NOT: { source_key: { startsWith: "bday:" } } }] },
+        ...(groupIds ? [{ OR: [{ group_id: { in: groupIds } }, { group_id: null }] }] : []),
+      ],
     };
     const rows = await this.db().bonusTransaction.groupBy({ by: ["student_id"], where, _sum: { amount: true } });
     return new Map(rows.map((r) => [r.student_id, r._sum.amount ?? 0]));
