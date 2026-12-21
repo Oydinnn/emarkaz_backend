@@ -43,6 +43,7 @@ export const TENANT_MODELS: Record<string, Rule> = {
   ShopOrder: { kind: 'direct' },
   Exam: { kind: 'direct' },
   ExamResult: { kind: 'direct' },
+  TeacherThanks: { kind: 'direct' },
 };
 
 const GLOBAL_MODELS = new Set(['Branch', 'TgChat']);

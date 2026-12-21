@@ -166,10 +166,14 @@ model Teacher {
   birth_date DateTime?
   photo      String?
   status     Status   @default(active)
+  /// "Jamoamiz" sahifasida telefon boshqa ustozlarga ko'rinsinmi (ustozning o'zi hal qiladi)
+  show_phone Boolean  @default(false)
   created_at DateTime @default(now())
   update_at  DateTime @default(now())
 
   branch          Branch           @relation(fields: [branch_id], references: [id])
+  thanksReceived  TeacherThanks[]  @relation("ThanksTo")
+  thanksSent      TeacherThanks[]  @relation("ThanksFrom")
   lessons         Lesson[]
   attendances     Attendance[]
   homework        Homework[]
@@ -832,4 +836,28 @@ model ExamResult {
 
   @@unique([exam_id, student_id])
   @@index([student_id])
+}
+
+/// Ustozlar jamoasi: "Rahmat" kartasi (ustoz → ustoz yoki admin → ustoz)
+model TeacherThanks {
+  id              Int      @id @default(autoincrement())
+  branch_id       Int
+  to_teacher_id   Int
+  /// Ustoz yozgan bo'lsa
+  from_teacher_id Int?
+  /// Admin yozgan bo'lsa (User.id)
+  from_user_id    Int?
+  /// HELP, SWAP, ADVICE, MOOD, BIRTHDAY, OTHER
+  reason          String
+  text            String?
+  /// Toshkent sanasi (YYYY-MM-DD) — kuniga 1 marta cheklovi uchun
+  day             String
+  created_at      DateTime @default(now())
+
+  toTeacher   Teacher  @relation("ThanksTo", fields: [to_teacher_id], references: [id], onDelete: Cascade)
+  fromTeacher Teacher? @relation("ThanksFrom", fields: [from_teacher_id], references: [id], onDelete: Cascade)
+
+  @@unique([from_teacher_id, to_teacher_id, day])
+  @@index([branch_id, created_at])
+  @@index([to_teacher_id])
 }

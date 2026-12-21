@@ -30,6 +30,7 @@ import { FinanceModule } from './modules/finance/finance.module';
 import { BonusModule } from './modules/bonus/bonus.module';
 import { ShopModule } from './modules/shop/shop.module';
 import { ExamsModule } from './modules/exams/exams.module';
+import { TeamModule } from './modules/team/team.module';
 import { TelegramModule } from './common/telegram/telegram.module';
 
 @Module({
@@ -98,6 +99,7 @@ import { TelegramModule } from './common/telegram/telegram.module';
     BonusModule,
     ShopModule,
     ExamsModule,
+    TeamModule,
     HomeworkModule,
     SeederModule,
     FilesModule,
