@@ -286,7 +286,7 @@ export class GroupsService {
     };
   }
 
-  async getGroupById(groupId: number) {
+  async getGroupById(groupId: number, actor?: { id: number; role: string }) {
     // Barcha kerakli ma'lumotlarni bitta so'rovda olamiz
     const group = await this.prisma.group.findFirst({
       where: { id: groupId },
@@ -303,6 +303,15 @@ export class GroupsService {
               select: {
                 id: true,
                 full_name: true,
+                // Kelmagan talabaga qo'ng'iroq qilish uchun (faqat admin va shu guruh ustoziga)
+                phone: true,
+                extra_phone: true,
+                parent_full_name: true,
+                parent_phone: true,
+                parent_relation: true,
+                parent2_full_name: true,
+                parent2_phone: true,
+                parent2_relation: true,
               },
             },
           },
@@ -372,7 +381,7 @@ export class GroupsService {
         max_student: group.max_student,
         description: group.description,
         teachers: group.groupTeachers?.map((gt) => gt.teacher) || [],
-        students: await this.withJoinInfo(group.studentGroups ?? []),
+        students: await this.studentContacts(groupId, actor, await this.withJoinInfo(group.studentGroups ?? [])),
         course: group.courses, // {id, name, duration_month}
         course_duration_month: group.courses?.duration_month || 0,
         course_duration_hours: group.courses?.duration_hours || 0,
@@ -597,6 +606,28 @@ export class GroupsService {
     });
 
     return { success: true, message: "Guruh yangilandi" };
+  }
+
+  /** Telefonlar faqat admin va shu guruhning ustoziga ko'rinadi */
+  private async studentContacts<T extends Record<string, any>>(
+    groupId: number,
+    actor: { id: number; role: string } | undefined,
+    rows: T[],
+  ) {
+    let allowed = !!actor && actor.role !== "TEACHER";
+    if (actor?.role === "TEACHER") {
+      allowed = !!(await this.prisma.groupTeacher.findFirst({
+        where: { group_id: groupId, teacher_id: actor.id, status: Status.active },
+        select: { id: true },
+      }));
+    }
+    if (allowed) return rows;
+    return rows.map(
+      ({
+        phone, extra_phone, parent_full_name, parent_phone, parent_relation,
+        parent2_full_name, parent2_phone, parent2_relation, ...rest
+      }) => rest,
+    );
   }
 
   /**

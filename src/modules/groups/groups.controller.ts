@@ -103,9 +103,10 @@ export class GroupsController {
   @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
   @Get(":groupId")
   getGroupById(
-    @Param("groupId", ParseIntPipe) groupId: number,  
+    @Param("groupId", ParseIntPipe) groupId: number,
+    @Req() req,
   ){
-    return this.groupService.getGroupById(groupId)
+    return this.groupService.getGroupById(groupId, req.user)
   }
 
 
