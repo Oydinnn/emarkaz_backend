@@ -3,6 +3,7 @@ import { PrismaService } from "src/core/database/prisma.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import { ThanksDto } from "./dto/team.dto";
+import { TeacherBonusService } from "../bonus/teacher-bonus.service";
 
 type Actor = { id: number; role: string };
 
@@ -11,7 +12,7 @@ const md = (d: Date) => d.toISOString().slice(5, 10);
 
 @Injectable()
 export class TeamService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private tbonus: TeacherBonusService) {}
 
   private isAdmin(a: Actor) {
     return a.role === "ADMIN" || a.role === "SUPERADMIN";
@@ -93,7 +94,14 @@ export class TeamService {
         ).map((x) => x.to_teacher_id)
       : [];
 
-    return { success: true, data, birthdays, thanked_today: thankedToday, wall: await this.wall() };
+    // Admin: ustozlarning bonus balansi
+    if (admin) {
+      const bal = await this.tbonus.balances(data.map((d) => d.id));
+      for (const d of data as any[]) d.bonus_balance = bal.get(d.id) ?? 0;
+    }
+    const best = await this.tbonus.lastBest(currentBranchId());
+
+    return { success: true, data, birthdays, thanked_today: thankedToday, best, wall: await this.wall() };
   }
 
   /** Rahmat devori: oxirgi 30 ta */
@@ -147,8 +155,9 @@ export class TeamService {
       if (dup) throw new ConflictException("Bugun bu ustozga rahmat yozgansiz. Ertaga yana yozishingiz mumkin");
     }
     const text = dto.text?.trim() || null;
+    let created: { id: number };
     try {
-      await this.prisma.teacherThanks.create({
+      created = await this.prisma.teacherThanks.create({
         data: {
           branch_id: currentBranchId(),
           to_teacher_id: to.id,
@@ -158,6 +167,7 @@ export class TeamService {
           text,
           day,
         },
+        select: { id: true },
       });
     } catch (e: any) {
       if (e?.code === "P2002") {
@@ -165,6 +175,13 @@ export class TeamService {
       }
       throw e;
     }
+    // Rahmat olgan ustozga +50 bonus so'm
+    let fromName = "Administratsiya";
+    if (isTeacher) {
+      const me = await this.prisma.teacher.findFirst({ where: { id: actor.id }, select: { full_name: true } });
+      fromName = me?.full_name ?? "Hamkasb";
+    }
+    await this.tbonus.onThanks(created.id, to.id, fromName);
     return { success: true, message: "Rahmat yuborildi 💐" };
   }
 
@@ -173,6 +190,7 @@ export class TeamService {
     const row = await this.prisma.teacherThanks.findFirst({ where: { id }, select: { id: true } });
     if (!row) throw new NotFoundException("Yozuv topilmadi");
     await this.prisma.teacherThanks.delete({ where: { id } });
+    await this.tbonus.revoke(`tthanks:${id}`);
     return { success: true, message: "O'chirildi" };
   }
 
@@ -186,5 +204,15 @@ export class TeamService {
   async myPhoneVisibility(teacherId: number) {
     const t = await this.prisma.teacher.findFirst({ where: { id: teacherId }, select: { show_phone: true } });
     return { success: true, show_phone: !!t?.show_phone };
+  }
+
+  /** Ustoz: mening bonuslarim */
+  myBonus(teacherId: number) {
+    return this.tbonus.my(teacherId);
+  }
+
+  /** Admin: ustozga qo'lda bonus */
+  manualBonus(actor: Actor, teacherId: number, amount: number, note: string) {
+    return this.tbonus.manual(teacherId, amount, note, actor, currentBranchId());
   }
 }

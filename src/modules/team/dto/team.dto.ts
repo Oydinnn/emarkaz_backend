@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, MaxLength } from "class-validator";
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, MinLength } from "class-validator";
 
 export const THANKS_REASONS = ["HELP", "SWAP", "ADVICE", "MOOD", "BIRTHDAY", "OTHER"] as const;
 
@@ -23,4 +23,22 @@ export class PhoneVisibilityDto {
   @ApiProperty({ example: true })
   @IsBoolean()
   show_phone: boolean;
+}
+
+export class TeacherBonusDto {
+  @ApiProperty({ example: 3 })
+  @IsInt()
+  teacher_id: number;
+
+  @ApiProperty({ example: 1000 })
+  @IsInt({ message: "Summa butun son bo'lsin" })
+  @Min(1, { message: "Summa kamida 1" })
+  @Max(100000, { message: "Summa ko'pi bilan 100 000" })
+  amount: number;
+
+  @ApiProperty({ example: "Ochiq dars o'tkazgani uchun" })
+  @IsString()
+  @MinLength(3, { message: "Izoh kamida 3 ta belgi" })
+  @MaxLength(200)
+  note: string;
 }

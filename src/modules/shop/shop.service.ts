@@ -6,10 +6,19 @@ import { ShopItemDto } from "./dto/shop.dto";
 
 type Actor = { id: number; role: string };
 type Tx = Prisma.TransactionClient;
+/** Xaridor: talaba yoki ustoz (balanslari alohida) */
+type Owner = { kind: "student" | "teacher"; id: number };
+
+export const ownerOf = (actor: Actor): Owner =>
+  actor.role === "TEACHER" ? { kind: "teacher", id: actor.id } : { kind: "student", id: actor.id };
 
 const ITEM_SELECT = {
-  id: true, name: true, description: true, photo: true, price: true, stock: true, is_active: true,
+  id: true, name: true, description: true, photo: true, price: true, stock: true, is_active: true, audience: true,
 } as const;
+
+/** Xaridor ko'radigan mahsulotlar */
+const audienceFor = (o: Owner) =>
+  o.kind === "teacher" ? (["TEACHER", "ALL"] as const) : (["STUDENT", "ALL"] as const);
 
 @Injectable()
 export class ShopService {
@@ -19,9 +28,29 @@ export class ShopService {
     return this.prisma.$raw();
   }
 
-  private async balance(tx: Tx, studentId: number) {
-    const agg = await tx.bonusTransaction.aggregate({ where: { student_id: studentId }, _sum: { amount: true } });
+  private async balance(tx: Tx, o: Owner) {
+    const agg =
+      o.kind === "teacher"
+        ? await tx.teacherBonus.aggregate({ where: { teacher_id: o.id }, _sum: { amount: true } })
+        : await tx.bonusTransaction.aggregate({ where: { student_id: o.id }, _sum: { amount: true } });
     return agg._sum.amount ?? 0;
+  }
+
+  /** Bonus harakati: xarid (manfiy) yoki qaytarish */
+  private async ledger(tx: Tx, o: Owner, branchId: number, amount: number, key: string, note: string, by: number) {
+    if (o.kind === "teacher") {
+      await tx.teacherBonus.create({
+        data: { branch_id: branchId, teacher_id: o.id, amount, kind: "PURCHASE", source_key: key, note, created_by: by },
+      });
+    } else {
+      await tx.bonusTransaction.create({
+        data: { branch_id: branchId, student_id: o.id, amount, kind: "PURCHASE", source_key: key, note, created_by: by },
+      });
+    }
+  }
+
+  private ownerWhere(o: Owner): Prisma.ShopOrderWhereInput {
+    return o.kind === "teacher" ? { teacher_id: o.id } : { student_id: o.id };
   }
 
   private async audit(tx: Tx, branchId: number, actor: Actor, action: string, entity: string, id: number, after?: object) {
@@ -33,27 +62,30 @@ export class ShopService {
     });
   }
 
-  private async studentBranch(studentId: number) {
-    const s = await this.db().student.findUnique({ where: { id: studentId }, select: { branch_id: true } });
-    if (!s) throw new NotFoundException("Talaba topilmadi");
+  private async ownerBranch(o: Owner) {
+    const s =
+      o.kind === "teacher"
+        ? await this.db().teacher.findUnique({ where: { id: o.id }, select: { branch_id: true } })
+        : await this.db().student.findUnique({ where: { id: o.id }, select: { branch_id: true } });
+    if (!s) throw new NotFoundException(o.kind === "teacher" ? "Ustoz topilmadi" : "Talaba topilmadi");
     return s.branch_id;
   }
 
-  // ───────── Talaba ─────────
+  // ───────── Talaba / ustoz ─────────
 
-  async itemsForStudent(studentId: number) {
-    const branchId = await this.studentBranch(studentId);
+  async items(o: Owner) {
+    const branchId = await this.ownerBranch(o);
     const items = await this.db().shopItem.findMany({
-      where: { branch_id: branchId, is_active: true },
+      where: { branch_id: branchId, is_active: true, audience: { in: [...audienceFor(o)] } },
       select: ITEM_SELECT,
       orderBy: [{ price: "asc" }, { id: "asc" }],
     });
     return { success: true, data: items };
   }
 
-  async myOrders(studentId: number) {
+  async myOrders(o: Owner) {
     const orders = await this.db().shopOrder.findMany({
-      where: { student_id: studentId },
+      where: this.ownerWhere(o),
       orderBy: { id: "desc" },
       take: 100,
       select: {
@@ -65,31 +97,32 @@ export class ShopService {
   }
 
   /** Sotib olish: bonus darhol ayriladi, mahsulot soni kamayadi. Bir vaqtdagi so'rovlar navbat bilan */
-  async order(studentId: number, itemId: number, actor: Actor) {
-    const branchId = await this.studentBranch(studentId);
+  async order(o: Owner, itemId: number, actor: Actor) {
+    const branchId = await this.ownerBranch(o);
     return this.db().$transaction(async (tx) => {
-      // Talaba va mahsulot qatorlarini qulflaymiz: balans va soni ikki marta sarflanmasin
-      await tx.$queryRaw`SELECT id FROM "Student" WHERE id = ${studentId} FOR UPDATE`;
+      // Xaridor va mahsulot qatorlarini qulflaymiz: balans va soni ikki marta sarflanmasin
+      if (o.kind === "teacher") await tx.$queryRaw`SELECT id FROM "Teacher" WHERE id = ${o.id} FOR UPDATE`;
+      else await tx.$queryRaw`SELECT id FROM "Student" WHERE id = ${o.id} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "ShopItem" WHERE id = ${itemId} FOR UPDATE`;
-      const item = await tx.shopItem.findFirst({ where: { id: itemId, branch_id: branchId, is_active: true } });
+      const item = await tx.shopItem.findFirst({
+        where: { id: itemId, branch_id: branchId, is_active: true, audience: { in: [...audienceFor(o)] } },
+      });
       if (!item) throw new NotFoundException("Mahsulot topilmadi yoki sotuvda emas");
       if (item.stock !== null && item.stock <= 0) throw new BadRequestException("Bu mahsulot tugagan");
-      const bal = await this.balance(tx, studentId);
+      const bal = await this.balance(tx, o);
       if (bal < item.price) {
         throw new BadRequestException(`Bonus yetmaydi: yana ${item.price - bal} bonus so'm kerak`);
       }
       const order = await tx.shopOrder.create({
-        data: { branch_id: branchId, student_id: studentId, item_id: item.id, price: item.price },
+        data: {
+          branch_id: branchId, item_id: item.id, price: item.price,
+          ...(o.kind === "teacher" ? { teacher_id: o.id } : { student_id: o.id }),
+        },
       });
       if (item.stock !== null) {
         await tx.shopItem.update({ where: { id: item.id }, data: { stock: { decrement: 1 } } });
       }
-      await tx.bonusTransaction.create({
-        data: {
-          branch_id: branchId, student_id: studentId, amount: -item.price, kind: "PURCHASE",
-          source_key: `order:${order.id}`, note: `Xarid: ${item.name}`, created_by: actor.id,
-        },
-      });
+      await this.ledger(tx, o, branchId, -item.price, `order:${order.id}`, `Xarid: ${item.name}`, actor.id);
       await this.audit(tx, branchId, actor, "shop.order", "ShopOrder", order.id, { item: item.name, price: item.price });
       return {
         success: true,
@@ -115,20 +148,21 @@ export class ShopService {
     if (order.item.stock !== null) {
       await tx.shopItem.update({ where: { id: order.item_id }, data: { stock: { increment: 1 } } });
     }
-    await tx.bonusTransaction.create({
-      data: {
-        branch_id: order.branch_id, student_id: order.student_id, amount: order.price, kind: "PURCHASE",
-        source_key: `order-refund:${order.id}`, note: `Qaytarildi: ${order.item.name} (bekor qilindi)`,
-        created_by: actor.id,
-      },
-    });
+    const owner: Owner = order.teacher_id
+      ? { kind: "teacher", id: order.teacher_id }
+      : { kind: "student", id: order.student_id! };
+    await this.ledger(
+      tx, owner, order.branch_id, order.price, `order-refund:${order.id}`,
+      `Qaytarildi: ${order.item.name} (bekor qilindi)`, actor.id,
+    );
     await this.audit(tx, order.branch_id, actor, "shop.cancel", "ShopOrder", order.id, { reason });
     return order;
   }
 
-  async cancelMine(studentId: number, orderId: number, actor: Actor) {
+  async cancelMine(o: Owner, orderId: number, actor: Actor) {
     return this.db().$transaction(async (tx) => {
-      await this.cancel(tx, orderId, "Talaba o'zi bekor qildi", actor, { student_id: studentId });
+      const reason = o.kind === "teacher" ? "Ustoz o'zi bekor qildi" : "Talaba o'zi bekor qildi";
+      await this.cancel(tx, orderId, reason, actor, this.ownerWhere(o));
       return { success: true, message: "Buyurtma bekor qilindi, bonus qaytarildi" };
     });
   }
@@ -152,6 +186,7 @@ export class ShopService {
         data: {
           branch_id: branchId, name: dto.name.trim(), description: dto.description?.trim() || null,
           price: dto.price, stock: dto.stock ?? null, is_active: dto.is_active ?? true, photo: photo ?? null,
+          audience: dto.audience ?? "STUDENT",
         },
       });
       await this.audit(tx, branchId, actor, "shop.item.create", "ShopItem", item.id, item);
@@ -172,6 +207,7 @@ export class ShopService {
           ...(dto.price !== undefined ? { price: dto.price } : {}),
           ...(dto.stock !== undefined ? { stock: dto.stock } : {}),
           ...(dto.is_active !== undefined ? { is_active: dto.is_active } : {}),
+          ...(dto.audience !== undefined ? { audience: dto.audience } : {}),
           ...(photo ? { photo } : {}),
         },
       });
@@ -192,6 +228,7 @@ export class ShopService {
         id: true, price: true, status: true, cancel_reason: true, cancelled_by: true, created_at: true, handled_at: true,
         item: { select: { id: true, name: true, photo: true } },
         student: { select: { id: true, full_name: true, phone: true } },
+        teacher: { select: { id: true, full_name: true, phone: true } },
       },
     });
     const pending = await this.db().shopOrder.count({ where: { branch_id: branchId, status: "PENDING" } });

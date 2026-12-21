@@ -1,6 +1,6 @@
 import { ApiProperty } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
-import { IsBoolean, IsInt, IsOptional, IsString, MaxLength, Min, MinLength, ValidateIf } from "class-validator";
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, MaxLength, Min, MinLength, ValidateIf } from "class-validator";
 
 /** multipart/form-data da raqam va boolean matn bo'lib keladi */
 const toInt = ({ value }: { value: any }) =>
@@ -38,6 +38,11 @@ export class ShopItemDto {
   @Transform(toBool)
   @IsBoolean()
   is_active?: boolean;
+
+  @ApiProperty({ required: false, enum: ["STUDENT", "TEACHER", "ALL"], default: "STUDENT" })
+  @IsOptional()
+  @IsIn(["STUDENT", "TEACHER", "ALL"], { message: "Kimlar uchun: STUDENT, TEACHER yoki ALL" })
+  audience?: "STUDENT" | "TEACHER" | "ALL";
 }
 
 export class OrderDto {

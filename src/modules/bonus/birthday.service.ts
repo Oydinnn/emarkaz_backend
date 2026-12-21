@@ -3,6 +3,7 @@ import { PrismaService } from "src/core/database/prisma.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { TelegramService, tgEscape } from "src/common/telegram/telegram.service";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
+import { TEACHER_BONUS } from "./teacher-bonus.service";
 
 /** Tug'ilgan kun sovg'asi (talabaga, yiliga 1 marta) */
 export const BIRTHDAY_BONUS = 200;
@@ -82,6 +83,20 @@ export class BirthdayService {
       await db.bonusTransaction.create({
         data: {
           branch_id: s.branch_id, student_id: s.id, amount: BIRTHDAY_BONUS, kind: "MANUAL",
+          source_key: key, note: "🎂 Tug'ilgan kun sovg'asi",
+        },
+      });
+      bonus++;
+    }
+    // Ustozlarga +500 bonus so'm (yiliga bir marta)
+    for (const t of teachers) {
+      const key = `tbday:${t.id}:${year}`;
+      if (await db.teacherBonus.findUnique({ where: { source_key: key }, select: { id: true } })) continue;
+      const tb = await db.teacher.findUnique({ where: { id: t.id }, select: { branch_id: true } });
+      if (!tb) continue;
+      await db.teacherBonus.create({
+        data: {
+          branch_id: tb.branch_id, teacher_id: t.id, amount: TEACHER_BONUS.BIRTHDAY, kind: "BIRTHDAY",
           source_key: key, note: "🎂 Tug'ilgan kun sovg'asi",
         },
       });

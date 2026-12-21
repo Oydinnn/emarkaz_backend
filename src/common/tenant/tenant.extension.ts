@@ -44,6 +44,7 @@ export const TENANT_MODELS: Record<string, Rule> = {
   Exam: { kind: 'direct' },
   ExamResult: { kind: 'direct' },
   TeacherThanks: { kind: 'direct' },
+  TeacherBonus: { kind: 'direct' },
 };
 
 const GLOBAL_MODELS = new Set(['Branch', 'TgChat']);
@@ -77,6 +78,7 @@ const REFS: Record<string, Record<string, string>> = {
   StudentCharge: { group_id: 'Group', student_id: 'Student' },
   Payment: { charge_id: 'StudentCharge' },
   Payroll: { teacher_id: 'Teacher' },
+  TeacherBonus: { teacher_id: 'Teacher' },
   PayrollItem: { payroll_id: 'Payroll', charge_id: 'StudentCharge' },
 };
 

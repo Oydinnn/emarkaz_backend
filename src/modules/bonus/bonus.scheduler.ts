@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@ne
 import { BonusService } from "./bonus.service";
 import { RatingService } from "./rating.service";
 import { BirthdayService } from "./birthday.service";
+import { TeacherBonusService } from "./teacher-bonus.service";
 import { tashkentNow } from "src/common/utils/lesson-time";
 
 /**
@@ -14,7 +15,7 @@ export class BonusScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
 
-  constructor(private bonus: BonusService, private rating: RatingService, private birthday: BirthdayService) {}
+  constructor(private bonus: BonusService, private rating: RatingService, private birthday: BirthdayService, private teacherBonus: TeacherBonusService) {}
 
   onApplicationBootstrap() {
     if (process.env.BONUS_SCHEDULER === "false") return;
@@ -42,6 +43,10 @@ export class BonusScheduler implements OnApplicationBootstrap, OnModuleDestroy {
       if (Number(now.dateKey.slice(8, 10)) <= 3 && now.minutes >= 10 * 60) {
         const sent = await this.rating.announceMonth();
         if (sent) this.logger.log(`Oylik reyting e'lon qilindi: ${sent} ta guruh`);
+        const tb = await this.teacherBonus.monthly();
+        if (tb.attendance || tb.best) {
+          this.logger.log(`Ustozlar oylik bonusi: davomat ${tb.attendance} ta, oyning ustozi ${tb.best} ta`);
+        }
       }
     } catch (e: any) {
       this.logger.warn(`Bonus hisoblash xatosi: ${e?.message ?? e}`);

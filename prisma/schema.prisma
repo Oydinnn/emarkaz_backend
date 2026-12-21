@@ -174,6 +174,8 @@ model Teacher {
   branch          Branch           @relation(fields: [branch_id], references: [id])
   thanksReceived  TeacherThanks[]  @relation("ThanksTo")
   thanksSent      TeacherThanks[]  @relation("ThanksFrom")
+  bonusTransactions TeacherBonus[]
+  shopOrders      ShopOrder[]
   lessons         Lesson[]
   attendances     Attendance[]
   homework        Homework[]
@@ -738,12 +740,20 @@ model ShopItem {
   stock       Int?
   /// false — yashirin (talabaga ko'rinmaydi). Mahsulot o'chirilmaydi
   is_active   Boolean  @default(true)
+  /// Kimlar uchun: talabalar, ustozlar yoki hamma
+  audience    ShopAudience @default(STUDENT)
   created_at  DateTime @default(now())
   update_at   DateTime @updatedAt
 
   orders ShopOrder[]
 
   @@index([branch_id])
+}
+
+enum ShopAudience {
+  STUDENT // faqat talabalar
+  TEACHER // faqat ustozlar
+  ALL     // hamma
 }
 
 enum ShopOrderStatus {
@@ -756,7 +766,10 @@ enum ShopOrderStatus {
 model ShopOrder {
   id            Int             @id @default(autoincrement())
   branch_id     Int
-  student_id    Int
+  /// Talaba buyurtmasi bo'lsa
+  student_id    Int?
+  /// Ustoz buyurtmasi bo'lsa
+  teacher_id    Int?
   item_id       Int
   /// Sotib olingan paytdagi narx
   price         Int
@@ -769,10 +782,12 @@ model ShopOrder {
   created_at    DateTime        @default(now())
 
   item    ShopItem @relation(fields: [item_id], references: [id])
-  student Student  @relation(fields: [student_id], references: [id], onDelete: Cascade)
+  student Student? @relation(fields: [student_id], references: [id], onDelete: Cascade)
+  teacher Teacher? @relation(fields: [teacher_id], references: [id], onDelete: Cascade)
 
   @@index([branch_id, status])
   @@index([student_id])
+  @@index([teacher_id])
 }
 
 enum ExamMode {
@@ -860,4 +875,32 @@ model TeacherThanks {
   @@unique([from_teacher_id, to_teacher_id, day])
   @@index([branch_id, created_at])
   @@index([to_teacher_id])
+}
+
+enum TeacherBonusKind {
+  THANKS     // hamkasbidan rahmat
+  BIRTHDAY   // tug'ilgan kun
+  MANUAL     // admin qo'lda
+  ATTENDANCE // oylik davomat 90%+
+  BEST       // oyning eng yaxshi ustozi
+  PURCHASE   // do'kondan xarid (manfiy) yoki qaytarish
+}
+
+/// Ustozning bonus so'm harakatlari (talabalarnikidan alohida)
+model TeacherBonus {
+  id         Int              @id @default(autoincrement())
+  branch_id  Int
+  teacher_id Int
+  amount     Int
+  kind       TeacherBonusKind
+  /// Avtomatik yozuv kaliti (takrorlanmasin). MANUAL uchun null
+  source_key String?          @unique
+  note       String?
+  created_by Int?
+  created_at DateTime         @default(now())
+
+  teacher Teacher @relation(fields: [teacher_id], references: [id], onDelete: Cascade)
+
+  @@index([teacher_id, created_at])
+  @@index([branch_id, kind])
 }

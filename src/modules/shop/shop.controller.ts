@@ -10,7 +10,7 @@ import { AuthGuard } from "src/common/guards/jwt-auth.guard";
 import { RolesGuard } from "src/common/guards/role.guard";
 import { Roles } from "src/common/decorators/role";
 import { CancelOrderDto, OrderDto, ShopItemDto } from "./dto/shop.dto";
-import { ShopService } from "./shop.service";
+import { ShopService, ownerOf } from "./shop.service";
 
 // Mahsulot rasmi: talaba rasmlari bilan bir joyga (src/uploads)
 const photoUpload = FileInterceptor("photo", {
@@ -32,37 +32,37 @@ const photoUpload = FileInterceptor("photo", {
 export class ShopController {
   constructor(private shop: ShopService) {}
 
-  // ───────── Talaba ─────────
+  // ───────── Talaba va ustoz ─────────
   @ApiOperation({ summary: `Do'kon mahsulotlari ${Role.STUDENT}` })
   @UseGuards(AuthGuard, RolesGuard)
-  @Roles(Role.STUDENT)
+  @Roles(Role.STUDENT, Role.TEACHER)
   @Get("items")
   items(@Req() req) {
-    return this.shop.itemsForStudent(req.user.id);
+    return this.shop.items(ownerOf(req.user));
   }
 
   @ApiOperation({ summary: `Mening buyurtmalarim ${Role.STUDENT}` })
   @UseGuards(AuthGuard, RolesGuard)
-  @Roles(Role.STUDENT)
+  @Roles(Role.STUDENT, Role.TEACHER)
   @Get("my-orders")
   myOrders(@Req() req) {
-    return this.shop.myOrders(req.user.id);
+    return this.shop.myOrders(ownerOf(req.user));
   }
 
   @ApiOperation({ summary: `Sotib olish ${Role.STUDENT}` })
   @UseGuards(AuthGuard, RolesGuard)
-  @Roles(Role.STUDENT)
+  @Roles(Role.STUDENT, Role.TEACHER)
   @Post("orders")
   order(@Body() dto: OrderDto, @Req() req) {
-    return this.shop.order(req.user.id, dto.item_id, req.user);
+    return this.shop.order(ownerOf(req.user), dto.item_id, req.user);
   }
 
   @ApiOperation({ summary: `O'z buyurtmasini bekor qilish ${Role.STUDENT}` })
   @UseGuards(AuthGuard, RolesGuard)
-  @Roles(Role.STUDENT)
+  @Roles(Role.STUDENT, Role.TEACHER)
   @Patch("my-orders/:id/cancel")
   cancelMine(@Param("id", ParseIntPipe) id: number, @Req() req) {
-    return this.shop.cancelMine(req.user.id, id, req.user);
+    return this.shop.cancelMine(ownerOf(req.user), id, req.user);
   }
 
   // ───────── Admin ─────────

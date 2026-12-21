@@ -4,7 +4,7 @@ import { Role } from "@prisma/client";
 import { AuthGuard } from "src/common/guards/jwt-auth.guard";
 import { RolesGuard } from "src/common/guards/role.guard";
 import { Roles } from "src/common/decorators/role";
-import { PhoneVisibilityDto, ThanksDto } from "./dto/team.dto";
+import { PhoneVisibilityDto, TeacherBonusDto, ThanksDto } from "./dto/team.dto";
 import { TeamService } from "./team.service";
 
 @ApiBearerAuth()
@@ -34,6 +34,22 @@ export class TeamController {
   @Delete("thanks/:id")
   remove(@Param("id", ParseIntPipe) id: number) {
     return this.team.removeThanks(id);
+  }
+
+  @ApiOperation({ summary: `Mening bonus so'mlarim ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.TEACHER)
+  @Get("my-bonus")
+  myBonus(@Req() req) {
+    return this.team.myBonus(req.user.id);
+  }
+
+  @ApiOperation({ summary: `Ustozga bonus berish ${Role.ADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.SUPERADMIN)
+  @Post("bonus")
+  bonus(@Body() dto: TeacherBonusDto, @Req() req) {
+    return this.team.manualBonus(req.user, dto.teacher_id, dto.amount, dto.note);
   }
 
   @ApiOperation({ summary: `Telefonim jamoaga ko'rinsinmi ${Role.TEACHER}` })
