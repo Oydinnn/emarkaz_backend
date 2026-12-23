@@ -134,6 +134,10 @@ model Student {
   parent2_telegram  String?
   note             String?
   status     StudentStatus @default(active)
+  /// Arxiv (status = inactive): qachon, nima uchun va kim arxivladi (User.id)
+  archived_at     DateTime?
+  archived_reason String?
+  archived_by     Int?
   created_at DateTime      @default(now())
   update_at  DateTime      @default(now())
 

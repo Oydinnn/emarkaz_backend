@@ -465,6 +465,26 @@ export class StudentsController {
 
 
 
+      @ApiOperation({ summary: `Talabani arxivga o'tkazish (sabab bilan) ${Role.ADMIN}` })
+      @UseGuards(AuthGuard, RolesGuard)
+      @Roles(Role.SUPERADMIN, Role.ADMIN)
+      @Patch(":id/archive")
+      archiveStudent(
+        @Param("id", ParseIntPipe) id: number,
+        @Body("reason") reason: string,
+        @Req() req,
+      ) {
+        return this.studentService.archiveStudent(id, reason, req.user);
+      }
+
+      @ApiOperation({ summary: `Talabani arxivdan qaytarish ${Role.ADMIN}` })
+      @UseGuards(AuthGuard, RolesGuard)
+      @Roles(Role.SUPERADMIN, Role.ADMIN)
+      @Patch(":id/restore")
+      restoreStudent(@Param("id", ParseIntPipe) id: number, @Req() req) {
+        return this.studentService.restoreStudent(id, req.user);
+      }
+
       @ApiOperation({
         summary: `${Role.SUPERADMIN}, ${Role.ADMIN}`,
       })

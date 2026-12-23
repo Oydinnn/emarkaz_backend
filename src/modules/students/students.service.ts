@@ -1,6 +1,7 @@
 import { currentUserId } from "src/common/tenant/tenant.context";
 // src/modules/students/students.service.ts
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -177,6 +178,9 @@ export class StudentsService {
         extra_phone: true,
         telegram: true,
         note: true,
+        archived_at: true,
+        archived_reason: true,
+        archived_by: true,
         studentGroups: {
           where: { status: Status.active },
           select: {
@@ -199,6 +203,25 @@ export class StudentsService {
     const total = await this.prisma.student.count({
       where: searchWhere,
     });
+
+    // Arxiv: kim arxivlagani va (eski yozuvlar uchun) oxirgi guruhdan chiqqan sana
+    const archiverIds = [...new Set(students.map((s) => s.archived_by).filter((x): x is number => !!x))];
+    const archivers = archiverIds.length
+      ? await this.prisma.$raw().user.findMany({
+          where: { id: { in: archiverIds } },
+          select: { id: true, first_name: true, last_name: true },
+        })
+      : [];
+    const archiverName = new Map(archivers.map((u) => [u.id, `${u.first_name} ${u.last_name}`.trim()]));
+    const noDate = students.filter((s) => s.status !== "active" && !s.archived_at).map((s) => s.id);
+    const lastLeft = noDate.length
+      ? await this.prisma.studentGroup.groupBy({
+          by: ["student_id"],
+          where: { student_id: { in: noDate }, left_at: { not: null } },
+          _max: { left_at: true },
+        })
+      : [];
+    const leftAt = new Map(lastLeft.map((r) => [r.student_id, r._max.left_at]));
 
     const formattedStudents = students.map((student) => {
       return {
@@ -223,6 +246,10 @@ export class StudentsService {
         parent2_relation: student.parent2_relation,
         parent2_telegram: student.parent2_telegram,
         note: student.note,
+        archived_at: student.archived_at ?? leftAt.get(student.id) ?? null,
+        archived_at_guess: !student.archived_at && leftAt.has(student.id),
+        archived_reason: student.archived_reason,
+        archived_by_name: student.archived_by ? archiverName.get(student.archived_by) ?? null : null,
       };
     });
 
@@ -597,7 +624,18 @@ export class StudentsService {
     if (payload.full_name) updateData.full_name = payload.full_name;
     if (payload.phone) updateData.phone = payload.phone;
     if (payload.address) updateData.address = payload.address;
-    if (payload.status) updateData.status = payload.status;
+    if (payload.status) {
+      updateData.status = payload.status;
+      // Arxivga tushdi / arxivdan chiqdi: sana va kim (sabab — alohida "archive" amali orqali)
+      if (payload.status !== StudentStatus.active && student.status === StudentStatus.active) {
+        updateData.archived_at = new Date();
+        updateData.archived_by = currentUserId() ?? null;
+      } else if (payload.status === StudentStatus.active && student.status !== StudentStatus.active) {
+        updateData.archived_at = null;
+        updateData.archived_reason = null;
+        updateData.archived_by = null;
+      }
+    }
     if (payload.birth_date)
       updateData.birth_date = new Date(payload.birth_date);
     if (filename) updateData.photo = filename;
@@ -649,6 +687,59 @@ export class StudentsService {
     });
   }
 
+  /** Arxivga o'tkazish: sabab majburiy */
+  async archiveStudent(id: number, reason: string, actor: { id: number; role: string }) {
+    const student = await this.prisma.student.findUnique({ where: { id }, select: { id: true, status: true, branch_id: true } });
+    if (!student) throw new NotFoundException("Talaba topilmadi");
+    const text = (reason ?? "").trim();
+    if (text.length < 3) throw new BadRequestException("Arxivga tushish sababini yozing");
+    if (text.length > 300) throw new BadRequestException("Sabab ko'pi bilan 300 ta belgi");
+    await this.prisma.$raw().$transaction(async (tx) => {
+      await tx.student.update({
+        where: { id },
+        // Allaqachon arxivda bo'lsa — faqat sabab yoziladi, sana o'zgarmaydi
+        data: {
+          status: StudentStatus.inactive, archived_reason: text, archived_by: actor.id,
+          ...(student.status === StudentStatus.active ? { archived_at: new Date() } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: student.branch_id, actor_id: actor.id, actor_role: actor.role, action: "student.archive",
+          entity: "Student", entity_id: id, before: { status: student.status }, after: { status: "inactive", reason: text },
+        },
+      });
+    });
+    return {
+      success: true,
+      message: student.status === StudentStatus.active ? "Talaba arxivga o'tkazildi" : "Sabab saqlandi",
+    };
+  }
+
+  /** Arxivdan qaytarish (tarix audit jurnalida qoladi) */
+  async restoreStudent(id: number, actor: { id: number; role: string }) {
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      select: { id: true, status: true, branch_id: true, archived_at: true, archived_reason: true },
+    });
+    if (!student) throw new NotFoundException("Talaba topilmadi");
+    await this.prisma.$raw().$transaction(async (tx) => {
+      await tx.student.update({
+        where: { id },
+        data: { status: StudentStatus.active, archived_at: null, archived_reason: null, archived_by: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          branch_id: student.branch_id, actor_id: actor.id, actor_role: actor.role, action: "student.restore",
+          entity: "Student", entity_id: id,
+          before: { status: student.status, archived_at: student.archived_at, reason: student.archived_reason },
+          after: { status: "active" },
+        },
+      });
+    });
+    return { success: true, message: "Talaba arxivdan qaytarildi" };
+  }
+
   // 6. deleteStudent
   async deleteStudent(id: number) {
     const student = await this.prisma.student.findUnique({
@@ -661,7 +752,12 @@ export class StudentsService {
 
     await this.prisma.student.update({
       where: { id },
-      data: { status: StudentStatus.inactive },
+      data: {
+        status: StudentStatus.inactive,
+        ...(student.status === StudentStatus.active
+          ? { archived_at: new Date(), archived_reason: "O'chirildi", archived_by: currentUserId() ?? null }
+          : {}),
+      },
     });
 
     if (student.photo) {
