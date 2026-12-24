@@ -981,8 +981,10 @@ export class GroupsService {
     if (dateKey < startKey) {
       throw new BadRequestException("Guruh boshlanishidan oldingi sanaga dars qo'shib bo'lmaydi");
     }
-    // Oylik kursdagi qo'shimcha dars: bepul, to'lov va ustoz haqiga kirmaydi
-    const freeExtra = extraDay && group.courses.billing_type !== "PACKAGE";
+    // Oylik kursdagi qo'shimcha dars: bepul, to'lov va ustoz haqiga kirmaydi.
+    // Paket kursda: ustoz yoki admin tanlaydi (bepul — paketdan ayrilmaydi, ustozga haq yozilmaydi)
+    const isPackage = group.courses.billing_type === "PACKAGE";
+    const freeExtra = extraDay && !isPackage;
     if (extraDay) {
       if (freeExtra && !group.courses.allow_extra_lessons) {
         throw new BadRequestException(
@@ -1033,7 +1035,10 @@ export class GroupsService {
       description: payload.description,
       // Izoh faqat jadvaldan tashqari kunda saqlanadi
       note: extraDay ? payload.note!.trim() : null,
-      is_extra: freeExtra,
+      // Paket kursda tanlov berilmasa — mavjud holat saqlanadi (yangi dars: to'lovli)
+      ...(isPackage
+        ? (extraDay && payload.extra_free !== undefined ? { is_extra: !!payload.extra_free } : {})
+        : { is_extra: freeExtra }),
     };
 
     // Guruh va talabalar yuqorida tekshirilgan
@@ -1057,6 +1062,17 @@ export class GroupsService {
                 created_at: startOfDay,
               },
             });
+        // Paket kurs: qo'shimcha dars bepul/to'lovli tanlovi kim tomonidan qilingani (audit)
+        if (isPackage && extraDay && (!existing || existing.is_extra !== lesson.is_extra)) {
+          await tx.auditLog.create({
+            data: {
+              branch_id: group.branch_id, actor_id: currentUser.id, actor_role: currentUser.role,
+              action: "lesson.extra_mode", entity: "Lesson", entity_id: lesson.id,
+              before: existing ? { free: existing.is_extra } : undefined,
+              after: { free: lesson.is_extra, date: dateKey },
+            },
+          });
+        }
 
         // Faqat yuborilgan o'quvchilarning yozuvi yangilanadi (o'chirilmaydi):
         // probniy (P) va sababli (S) belgilari saqlanib qoladi.
@@ -1099,6 +1115,57 @@ export class GroupsService {
       telegram,
       message: isNew ? "Dars muvaffaqiyatli yaratildi" : "Dars yangilandi",
     };
+  }
+
+  /**
+   * Paket kurs: jadvaldan tashqari (qo'shimcha) darsni bepul yoki to'lovli qilish.
+   * Bepul — paketdan ayrilmaydi va ustozga haq yozilmaydi. Ustoz (o'z guruhi) va admin.
+   */
+  async setExtraFree(groupId: number, lessonId: number, free: boolean, currentUser: { id: number; role: string }) {
+    const group = await this.prisma.group.findFirst({
+      where: { id: groupId },
+      select: {
+        id: true, branch_id: true, week_day: true,
+        courses: { select: { billing_type: true } },
+        groupTeachers: { where: { status: Status.active }, select: { teacher_id: true } },
+      },
+    });
+    if (!group) throw new NotFoundException("Guruh topilmadi");
+    if (group.courses.billing_type !== "PACKAGE") {
+      throw new BadRequestException("Bu faqat paket kurslar uchun (oylik kursda qo'shimcha dars doim bepul)");
+    }
+    if (currentUser.role === Role.TEACHER && !group.groupTeachers.some((t) => t.teacher_id === currentUser.id)) {
+      throw new ForbiddenException("Bu sizning guruhingiz emas");
+    }
+    const lesson = await this.prisma.lesson.findFirst({
+      where: { id: lessonId, group_id: groupId },
+      select: { id: true, is_extra: true, lesson_date: true, created_at: true },
+    });
+    if (!lesson) throw new NotFoundException("Dars topilmadi");
+    const dateKey = tashkentDateKey(lesson.created_at);
+    const WEEK = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const weekDay = WEEK[new Date(`${dateKey}T00:00:00.000Z`).getUTCDay()];
+    if (group.week_day.includes(weekDay as any)) {
+      throw new BadRequestException("Jadvaldagi dars kunini bepul qilib bo'lmaydi");
+    }
+    if (lesson.is_extra === free) return { success: true, message: "O'zgarish yo'q" };
+
+    await this.prisma.$raw().$transaction(async (tx) => {
+      await tx.lesson.update({ where: { id: lesson.id }, data: { is_extra: free } });
+      await tx.auditLog.create({
+        data: {
+          branch_id: group.branch_id, actor_id: currentUser.id, actor_role: currentUser.role,
+          action: "lesson.extra_mode", entity: "Lesson", entity_id: lesson.id,
+          before: { free: lesson.is_extra }, after: { free, date: dateKey },
+        },
+      });
+    });
+
+    // Bonus va Telegram xabari yangilanadi
+    const att = await this.prisma.attendance.findMany({ where: { lesson_id: lesson.id }, select: { student_id: true } });
+    await this.bonus.recomputeSafe(att.map((a) => a.student_id), groupId);
+    await this.sendLessonToTelegram(groupId, dateKey).catch(() => null);
+    return { success: true, message: free ? "Dars bepul qilindi (paketdan ayrilmaydi)" : "Dars to'lovli qilindi" };
   }
 
   /**
@@ -1410,6 +1477,7 @@ export class GroupsService {
         id: true,
         start_date: true,
         week_day: true,
+        courses: { select: { billing_type: true } },
         groupTeachers: { select: { teacher_id: true } },
       },
     });
@@ -1452,13 +1520,13 @@ export class GroupsService {
 
     // Dars sanasi = Lesson.created_at ning Asia/Tashkent bo'yicha kuni
     const lessonDate = new Map<number, string>();
-    const lessonByDate = new Map<string, { topic: string; note: string | null }>();
+    const lessonByDate = new Map<string, { id: number; topic: string; note: string | null }>();
     // Oylik kursdagi qo'shimcha (bepul) dars kunlari: asosiy davomat foiziga kirmaydi
     const freeDates = new Set<string>();
     for (const l of lessons) {
       const key = tashkentDateKey(l.created_at);
       lessonDate.set(l.id, key);
-      lessonByDate.set(key, { topic: l.topic, note: l.note }); // bir kunda bir nechta bo'lsa, oxirgisi
+      lessonByDate.set(key, { id: l.id, topic: l.topic, note: l.note }); // bir kunda bir nechta bo'lsa, oxirgisi
       if (l.is_extra) freeDates.add(key);
       else freeDates.delete(key);
     }
@@ -1559,6 +1627,22 @@ export class GroupsService {
       free?: boolean;
     }[] = [];
 
+    // Paket kurs: qo'shimcha dars tanlovini (bepul/to'lovli) oxirgi marta ustoz qilganmi
+    const teacherSet = new Set<number>();
+    if (group.courses?.billing_type === "PACKAGE") {
+      const ids = lessons.map((l) => l.id);
+      const logs = ids.length
+        ? await this.prisma.$raw().auditLog.findMany({
+            where: { action: "lesson.extra_mode", entity: "Lesson", entity_id: { in: ids } },
+            orderBy: { id: "asc" },
+            select: { entity_id: true, actor_role: true },
+          })
+        : [];
+      const last = new Map<number, string>();
+      for (const lg of logs) last.set(lg.entity_id!, lg.actor_role);
+      for (const [id, roleName] of last) if (roleName === Role.TEACHER) teacherSet.add(id);
+    }
+
     for (let d = 1; d <= daysInMonth; d++) {
       const date = `${monthKey}-${String(d).padStart(2, "0")}`;
       const weekDay = WEEK_DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
@@ -1572,7 +1656,9 @@ export class GroupsService {
       } else if (lesson) {
         days.push({
           date, status: "held", topic: lesson.topic,
-          ...(isScheduled ? {} : { extra: true, note: lesson.note }),
+          ...(isScheduled
+            ? {}
+            : { extra: true, note: lesson.note, lesson_id: lesson.id, extra_by_teacher: teacherSet.has(lesson.id) }),
           ...(freeDates.has(date) ? { free: true } : {}),
         });
       }

@@ -342,7 +342,8 @@ export class FinanceService {
     const rows = await tx.attendance.findMany({
       where: {
         student_id: studentId,
-        lesson: { group_id: groupId, status: "active" },
+        // Bepul qo'shimcha dars paketdan ayrilmaydi (ustozga ham haq yozilmaydi)
+        lesson: { group_id: groupId, status: "active", is_extra: false },
         // Probniy dars paketdan ayrilmaydi
         OR: [{ isPresent: true, is_trial: false }, { isPresent: false, excused: false }],
       },

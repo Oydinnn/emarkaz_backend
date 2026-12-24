@@ -280,6 +280,19 @@ export class GroupsController {
   }
 
 
+  @ApiOperation({ summary: `Paket kurs: qo'shimcha darsni bepul/to'lovli qilish ${Role.ADMIN}, ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @Patch(":groupId/lessons/:lessonId/extra-free")
+  setExtraFree(
+    @Param("groupId", ParseIntPipe) groupId: number,
+    @Param("lessonId", ParseIntPipe) lessonId: number,
+    @Body("free") free: boolean,
+    @Req() req: any,
+  ) {
+    return this.groupService.setExtraFree(groupId, lessonId, free === true, req.user);
+  }
+
    @ApiOperation({
     summary: `${Role.SUPERADMIN}, ${Role.ADMIN}, ${Role.TEACHER}`,
   })

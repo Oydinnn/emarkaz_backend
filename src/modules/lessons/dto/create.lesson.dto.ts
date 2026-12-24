@@ -50,6 +50,11 @@ export class CreateLessonDto {
   @MaxLength(300)
   note?: string;
 
+  @ApiPropertyOptional({ description: "Paket kursdagi qo'shimcha dars: true — bepul (paketdan ayrilmaydi)" })
+  @IsOptional()
+  @IsBoolean()
+  extra_free?: boolean;
+
   @ApiPropertyOptional({ type: [AttendanceDto] })
   @IsOptional()
   @ValidateNested({ each: true })
