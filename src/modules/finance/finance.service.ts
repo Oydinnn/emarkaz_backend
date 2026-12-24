@@ -114,11 +114,19 @@ export class FinanceService {
       where: { student_id: studentId, group_id: groupId },
       select: { created_at: true, billing_from: true },
     });
-    // Oldin ham shu guruhda bo'lgan bo'lsa yoki boshqa guruhdan o'tkazilgan bo'lsa — qoida qo'llanmaydi
-    if (!rows.length || rows.some((r) => monthOf(r.created_at) < month)) return none;
-    const inMonth = rows.filter((r) => monthOf(r.created_at) === month);
-    if (!inMonth.length || inMonth.some((r) => r.billing_from)) return none;
-    const joinIso = inMonth.map((r) => tashkentDateKey(r.created_at)).sort()[0];
+    if (!rows.length || rows.some((r) => r.billing_from)) return none;
+    // Haqiqiy qo'shilgan kun: tizimga kiritilgan sana yoki birinchi yo'qlama — qaysi biri oldin bo'lsa
+    // (tizimga keyinroq kiritilgan, lekin oldinroq darsga kelgan o'quvchi kech qo'shilgan hisoblanmaydi)
+    const first = await tx.attendance.findFirst({
+      where: { student_id: studentId, lesson: { group_id: groupId, status: "active" } },
+      orderBy: { lesson: { lesson_date: "asc" } },
+      select: { lesson: { select: { lesson_date: true } } },
+    });
+    const candidates = rows.map((r) => tashkentDateKey(r.created_at));
+    if (first) candidates.push(toIso(first.lesson.lesson_date));
+    const joinIso = candidates.sort()[0];
+    // Oldingi oyda qo'shilgan (yoki darsga kelgan) bo'lsa — shu oy to'liq
+    if (joinIso.slice(0, 7) !== month) return none;
 
     const b = monthBounds(month);
     const cancels = await tx.lessonCancel.findMany({
