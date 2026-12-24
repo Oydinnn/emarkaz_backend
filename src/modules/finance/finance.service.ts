@@ -105,9 +105,11 @@ export class FinanceService {
     };
   }
 
-  /** Oy o'rtasida qo'shilgan o'quvchi: faqat qo'shilgan kundan keyingi darslar uchun to'laydi */
+  /** To'lov birinchi haqiqiy darsdan: undan oldingi darslar (va probniy) uchun to'lanmaydi */
   private async joinShare(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
-    const none = { join_off: 0, join_left: 0, join_planned: 0, join_date: null as string | null };
+    const none = {
+      join_off: 0, join_left: 0, join_planned: 0, join_date: null as string | null, join_pending: false,
+    };
     const group = await this.loadGroup(tx, branchId, groupId);
     if (group.courses.billing_type !== "MONTHLY") return none;
     const rows = await tx.studentGroup.findMany({
@@ -115,18 +117,32 @@ export class FinanceService {
       select: { created_at: true, billing_from: true },
     });
     if (!rows.length || rows.some((r) => r.billing_from)) return none;
-    // Haqiqiy qo'shilgan kun: tizimga kiritilgan sana yoki birinchi yo'qlama — qaysi biri oldin bo'lsa
-    // (tizimga keyinroq kiritilgan, lekin oldinroq darsga kelgan o'quvchi kech qo'shilgan hisoblanmaydi)
+    // To'lov birinchi HAQIQIY darsdan (kelgan, probniy emas) hisoblanadi.
+    // Tizimga keyinroq kiritilgan bo'lsa ham, oldinroq kelgan kuni olinadi.
     const first = await tx.attendance.findFirst({
-      where: { student_id: studentId, lesson: { group_id: groupId, status: "active" } },
+      where: {
+        student_id: studentId, isPresent: true, is_trial: false,
+        lesson: { group_id: groupId, status: "active", is_extra: false },
+      },
       orderBy: { lesson: { lesson_date: "asc" } },
       select: { lesson: { select: { lesson_date: true } } },
     });
-    const candidates = rows.map((r) => tashkentDateKey(r.created_at));
-    if (first) candidates.push(toIso(first.lesson.lesson_date));
-    const joinIso = candidates.sort()[0];
-    // Oldingi oyda qo'shilgan (yoki darsga kelgan) bo'lsa — shu oy to'liq
-    if (joinIso.slice(0, 7) !== month) return none;
+    const firstIso = first ? toIso(first.lesson.lesson_date) : null;
+    const createdIso = rows.map((r) => tashkentDateKey(r.created_at)).sort()[0];
+    // Oldingi oyda haqiqiy darsga kelgan bo'lsa — shu oy to'liq
+    if (firstIso && firstIso.slice(0, 7) < month) return none;
+    // Shu oydan keyin qo'shilgan — bu oy uchun tegishli emas
+    if (createdIso.slice(0, 7) > month) return none;
+    // Oldingi oyda qo'shilgan, lekin hali haqiqiy darsga kelmagan (faqat probniy yoki umuman kelmagan).
+    // Ehtiyot uchun: shu guruhda biror marta to'lov qilgan bo'lsa — oddiy o'quvchi, to'liq hisoblanadi
+    if (createdIso.slice(0, 7) < month) {
+      const anyPaid = await tx.payment.findFirst({
+        where: { cancelled_at: null, charge: { student_id: studentId, group_id: groupId } },
+        select: { id: true },
+      });
+      if (anyPaid) return none;
+    }
+    const joinIso = firstIso && firstIso.slice(0, 7) === month ? firstIso : null;
 
     const b = monthBounds(month);
     const cancels = await tx.lessonCancel.findMany({
@@ -137,8 +153,11 @@ export class FinanceService {
     const startIso = toIso(group.start_date);
     const planned = plannedLessonCount(month, group.week_day, startIso, cancelled);
     if (planned <= 0) return none;
-    const left = plannedLessonCount(month, group.week_day, joinIso > startIso ? joinIso : startIso, cancelled);
-    if (left >= planned) return none;
+    // Hali birorta haqiqiy darsga kelmagan (faqat qo'shilgan yoki probniy) — shu oy uchun to'lov yo'q
+    const left = joinIso
+      ? plannedLessonCount(month, group.week_day, joinIso > startIso ? joinIso : startIso, cancelled)
+      : 0;
+    if (joinIso && left >= planned) return none;
 
     const charge = await tx.studentCharge.findUnique({
       where: { student_id_group_id_month: { student_id: studentId, group_id: groupId, month } },
@@ -150,7 +169,7 @@ export class FinanceService {
     const net = Math.max(0, price - discount);
     return {
       join_off: Math.round((net * (planned - left)) / planned),
-      join_left: left, join_planned: planned, join_date: joinIso,
+      join_left: left, join_planned: planned, join_date: joinIso ?? createdIso, join_pending: !joinIso,
     };
   }
 
@@ -600,7 +619,7 @@ export class FinanceService {
         }
         rows.push({
           month, price: r.price, discount: r.discount, credit: r.credit,
-          join_off: r.join_off, join_left: r.join_left, join_planned: r.join_planned,
+          join_off: r.join_off, join_left: r.join_left, join_planned: r.join_planned, join_pending: r.join_pending,
           carry_in: r.carry_in, carried_next: r.carried_next,
           // Joriy oydan keyingi oyga o'tadigan pul ham "oldindan to'langan" hisobiga kiradi
           due: r.due, paid: r.paid, debt: r.debt, overpaid: r.overpaid + (month === thisMonth ? r.carried_next : 0),
@@ -881,7 +900,7 @@ export class FinanceService {
       student: { id: number; full_name: string };
       price: number; discount: number;
       credit: number; credit_from: string | null; credit_dates: string[];
-      join_off: number; join_left: number; join_planned: number; join_date: string | null;
+      join_off: number; join_left: number; join_planned: number; join_date: string | null; join_pending: boolean;
       carry_in: number; carry_from: string | null;
       paid: number; payments: unknown[];
     };
@@ -900,6 +919,7 @@ export class FinanceService {
         credit_from: cr.credit_from,
         credit_dates: cr.credit_dates,
         join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
+        join_pending: cr.join_pending,
         carry_in: cr.carry_in, carry_from: cr.carry_from,
         paid: this.paidSum(c.payments),
         payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
@@ -926,6 +946,7 @@ export class FinanceService {
           student: m.students, price, discount: d.discount_amount,
           credit: cr.excused_amount, credit_from: cr.credit_from, credit_dates: cr.credit_dates,
           join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
+        join_pending: cr.join_pending,
           carry_in: cr.carry_in, carry_from: cr.carry_from,
           paid: 0, payments: [],
         });
