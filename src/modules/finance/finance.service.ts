@@ -83,7 +83,100 @@ export class FinanceService {
    * O'tgan oydagi sababli (S) darslar puli: shu oy to'lovidan ayriladi.
    * 1 dars = o'tgan oy (narx − chegirma) ÷ o'tgan oydagi dars kunlari. Faqat oylik kurslar.
    */
-  private async creditFor(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
+  /**
+   * Oy hisobidan ayriladigan jami summa (credit_amount) va uning tarkibi:
+   *  - excused: o'tgan oydagi sababli darslar puli;
+   *  - join_off: oy o'rtasida qo'shilgan — qo'shilishdan oldingi darslar puli;
+   *  - carry_in: o'tgan oydan ortib qolgan to'lov (keyingi oyga o'tadi).
+   */
+  private async creditFor(tx: Tx, branchId: number, studentId: number, groupId: number, month: string, depth = 0) {
+    const exc = await this.excusedCredit(tx, branchId, studentId, groupId, month);
+    const join = await this.joinShare(tx, branchId, studentId, groupId, month);
+    const carry = depth < 24
+      ? await this.carryIn(tx, branchId, studentId, groupId, month, depth)
+      : { carry_in: 0, carry_from: null as string | null };
+    return {
+      credit_amount: exc.credit_amount + join.join_off + carry.carry_in,
+      credit_from: exc.credit_from,
+      credit_dates: exc.credit_dates,
+      excused_amount: exc.credit_amount,
+      ...join,
+      ...carry,
+    };
+  }
+
+  /** Oy o'rtasida qo'shilgan o'quvchi: faqat qo'shilgan kundan keyingi darslar uchun to'laydi */
+  private async joinShare(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
+    const none = { join_off: 0, join_left: 0, join_planned: 0, join_date: null as string | null };
+    const group = await this.loadGroup(tx, branchId, groupId);
+    if (group.courses.billing_type !== "MONTHLY") return none;
+    const rows = await tx.studentGroup.findMany({
+      where: { student_id: studentId, group_id: groupId },
+      select: { created_at: true, billing_from: true },
+    });
+    // Oldin ham shu guruhda bo'lgan bo'lsa yoki boshqa guruhdan o'tkazilgan bo'lsa — qoida qo'llanmaydi
+    if (!rows.length || rows.some((r) => monthOf(r.created_at) < month)) return none;
+    const inMonth = rows.filter((r) => monthOf(r.created_at) === month);
+    if (!inMonth.length || inMonth.some((r) => r.billing_from)) return none;
+    const joinIso = inMonth.map((r) => tashkentDateKey(r.created_at)).sort()[0];
+
+    const b = monthBounds(month);
+    const cancels = await tx.lessonCancel.findMany({
+      where: { group_id: groupId, date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) } },
+      select: { date: true },
+    });
+    const cancelled = new Set(cancels.map((c) => toIso(c.date)));
+    const startIso = toIso(group.start_date);
+    const planned = plannedLessonCount(month, group.week_day, startIso, cancelled);
+    if (planned <= 0) return none;
+    const left = plannedLessonCount(month, group.week_day, joinIso > startIso ? joinIso : startIso, cancelled);
+    if (left >= planned) return none;
+
+    const charge = await tx.studentCharge.findUnique({
+      where: { student_id_group_id_month: { student_id: studentId, group_id: groupId, month } },
+    });
+    const price = charge ? Number(charge.price) : Number(group.courses.price);
+    const discount = charge
+      ? Number(charge.discount_amount)
+      : (await this.discountFor(tx, studentId, groupId, month, price)).discount_amount;
+    const net = Math.max(0, price - discount);
+    return {
+      join_off: Math.round((net * (planned - left)) / planned),
+      join_left: left, join_planned: planned, join_date: joinIso,
+    };
+  }
+
+  /** O'tgan oyda ortiqcha to'langan summa shu oyga o'tadi */
+  private async carryIn(tx: Tx, branchId: number, studentId: number, groupId: number, month: string, depth: number) {
+    const none = { carry_in: 0, carry_from: null as string | null };
+    const group = await this.loadGroup(tx, branchId, groupId);
+    if (group.courses.billing_type !== "MONTHLY") return none;
+    const [y, m] = month.split("-").map(Number);
+    const prev = monthOf(new Date(Date.UTC(y, m - 2, 15)));
+    if (prev < monthOf(group.start_date)) return none;
+    // Oldingi oylarda umuman to'lov bo'lmasa — o'tadigan pul yo'q (tez chiqish)
+    const earlier = await tx.payment.count({
+      where: { cancelled_at: null, charge: { student_id: studentId, group_id: groupId, month: { lt: month } } },
+    });
+    if (!earlier) return none;
+    const prevCharge = await tx.studentCharge.findUnique({
+      where: { student_id_group_id_month: { student_id: studentId, group_id: groupId, month: prev } },
+      include: { payments: true },
+    });
+    const price = prevCharge ? Number(prevCharge.price) : Number(group.courses.price);
+    const discount = prevCharge
+      ? Number(prevCharge.discount_amount)
+      : (await this.discountFor(tx, studentId, groupId, prev, price)).discount_amount;
+    const paid = prevCharge ? this.paidSum(prevCharge.payments) : 0;
+    const pc = await this.creditFor(tx, branchId, studentId, groupId, prev, depth + 1);
+    // O'tgan oyda: to'langan + undan oldingi oydan o'tgan − shu oy summasi
+    const base = Math.max(0, price - discount - pc.excused_amount - pc.join_off);
+    const over = paid + pc.carry_in - base;
+    return over > 0 ? { carry_in: over, carry_from: prev } : none;
+  }
+
+  /** O'tgan oydagi sababli darslar puli */
+  private async excusedCredit(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
     const none = { credit_amount: 0, credit_from: null as string | null, credit_dates: [] as string[] };
     const group = await this.loadGroup(tx, branchId, groupId);
     if (group.courses.billing_type !== "MONTHLY") return none;
@@ -491,13 +584,17 @@ export class FinanceService {
           if (r.paid <= 0) continue;
           rows.push({
             month, started: false, price: r.price, discount: r.discount, credit: r.credit,
+            join_off: r.join_off, carry_in: r.carry_in,
             due: 0, paid: r.paid, debt: 0, overpaid: r.paid,
           });
           continue;
         }
         rows.push({
           month, price: r.price, discount: r.discount, credit: r.credit,
-          due: r.due, paid: r.paid, debt: r.debt, overpaid: r.overpaid,
+          join_off: r.join_off, join_left: r.join_left, join_planned: r.join_planned,
+          carry_in: r.carry_in, carried_next: r.carried_next,
+          // Joriy oydan keyingi oyga o'tadigan pul ham "oldindan to'langan" hisobiga kiradi
+          due: r.due, paid: r.paid, debt: r.debt, overpaid: r.overpaid + (month === thisMonth ? r.carried_next : 0),
         });
       }
       if (!rows.length) continue;
@@ -775,6 +872,8 @@ export class FinanceService {
       student: { id: number; full_name: string };
       price: number; discount: number;
       credit: number; credit_from: string | null; credit_dates: string[];
+      join_off: number; join_left: number; join_planned: number; join_date: string | null;
+      carry_in: number; carry_from: string | null;
       paid: number; payments: unknown[];
     };
     const rows: Row[] = [];
@@ -788,9 +887,11 @@ export class FinanceService {
         student: c.student,
         price: Number(c.price),
         discount: Number(c.discount_amount),
-        credit: cr.credit_amount,
+        credit: cr.excused_amount,
         credit_from: cr.credit_from,
         credit_dates: cr.credit_dates,
+        join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
+        carry_in: cr.carry_in, carry_from: cr.carry_from,
         paid: this.paidSum(c.payments),
         payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
       });
@@ -814,7 +915,9 @@ export class FinanceService {
         const cr = await this.creditFor(db, branchId, m.student_id, groupId, month);
         rows.push({
           student: m.students, price, discount: d.discount_amount,
-          credit: cr.credit_amount, credit_from: cr.credit_from, credit_dates: cr.credit_dates,
+          credit: cr.excused_amount, credit_from: cr.credit_from, credit_dates: cr.credit_dates,
+          join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
+          carry_in: cr.carry_in, carry_from: cr.carry_from,
           paid: 0, payments: [],
         });
       }
@@ -832,10 +935,19 @@ export class FinanceService {
       data: rows
         .filter((r) => !archived.has(r.student.id) || r.paid > 0 || (attended.get(`${r.student.id}:${groupId}:${month}`) ?? 0) > 0)
         .map((r) => {
-          const due = Math.max(0, r.price - r.discount - r.credit);
+          const base = Math.max(0, r.price - r.discount - r.credit - r.join_off);
+          const due = Math.max(0, base - r.carry_in);
+          // Ortib qolgan pul (o'tgan oydan o'tgani bilan birga)
+          const surplus = Math.max(0, r.paid + r.carry_in - base);
+          const isArchived = archived.has(r.student.id);
+          // O'quvchi guruhda qolsa — keyingi oyga o'tadi; aks holda shu oyda "ortiqcha" bo'lib qoladi
+          const carries = surplus > 0 && !isArchived;
           return {
-            ...r, archived: archived.has(r.student.id), tg_linked: linked.has(r.student.id),
-            due, debt: Math.max(0, due - r.paid), overpaid: Math.max(0, r.paid - due),
+            ...r, archived: isArchived, tg_linked: linked.has(r.student.id),
+            due, debt: Math.max(0, due - r.paid),
+            overpaid: carries ? 0 : surplus,
+            carried_next: carries ? surplus : 0,
+            carries_next: carries,
           };
         })
         .sort((a, b) => a.student.full_name.localeCompare(b.student.full_name)),
@@ -863,6 +975,11 @@ export class FinanceService {
       } else {
         if (isPkgKey(dto.month)) throw new BadRequestException("Oylik kurs: oy YYYY-MM formatida bo'lishi kerak");
         charge = await this.ensureCharge(tx, branchId, dto.student_id, dto.group_id, dto.month);
+        // Saqlangan ayirma eskirgan bo'lishi mumkin (o'tgan oy to'lovi, qo'shilgan sana o'zgargan)
+        const cr = await this.creditFor(tx, branchId, dto.student_id, dto.group_id, dto.month);
+        if (Number(charge.credit_amount) !== cr.credit_amount) {
+          charge = await tx.studentCharge.update({ where: { id: charge.id }, data: { credit_amount: cr.credit_amount } });
+        }
       }
       const payments = await tx.payment.findMany({ where: { charge_id: charge.id } });
       const due = Math.max(0, Number(charge.price) - Number(charge.discount_amount) - Number(charge.credit_amount));
