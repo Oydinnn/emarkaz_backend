@@ -8,6 +8,7 @@ import { RolesGuard } from "src/common/guards/role.guard";
 import { BranchOwnerGuard } from "src/common/guards/branch-owner.guard";
 import { Roles } from "src/common/decorators/role";
 import { FinanceService } from "./finance.service";
+import { GroupReminderService } from "./group-reminder.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { tashkentDateKey } from "src/common/utils/lesson-time";
 import {
@@ -21,12 +22,34 @@ import {
 @UseGuards(AuthGuard, RolesGuard)
 @Roles(Role.ADMIN, Role.SUPERADMIN)
 export class FinanceController {
-  constructor(private readonly service: FinanceService) {}
+  constructor(private readonly service: FinanceService, private readonly reminders: GroupReminderService) {}
 
   /** Frontend tugmalarni ko'rsatish uchun: men asosiy adminmanmi? */
   @Get("access")
   access(@Req() req) {
     return this.service.access(req.user);
+  }
+
+  /** Bosh sahifa: to'lov kutilayotgan o'quvchilar (hamma guruhlar) */
+  @Get("debtors")
+  getDebtors() {
+    return this.reminders.debtors();
+  }
+
+  /** Guruhga to'lov eslatmasi: oldindan ko'rish */
+  @Get("group-reminder")
+  groupReminderPreview(@Query("group_id", ParseIntPipe) groupId: number, @Query("month") month?: string) {
+    return this.reminders.preview(groupId, month);
+  }
+
+  /** Guruhga to'lov eslatmasi: Telegram chatiga yuborish */
+  @Post("group-reminder")
+  groupReminderSend(
+    @Body() body: { group_id: number; month?: string; student_ids: number[] },
+    @Req() req,
+  ) {
+    const ids = Array.isArray(body?.student_ids) ? body.student_ids.map(Number).filter(Number.isInteger) : [];
+    return this.reminders.send(Number(body?.group_id), body?.month, ids, req.user);
   }
 
   @Get("packages")
