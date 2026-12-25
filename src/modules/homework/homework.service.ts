@@ -1,10 +1,14 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
+import { unlink } from "fs/promises";
 import { PrismaService } from "src/core/database/prisma.service";
-import { CreateHomeworkDto } from "./dto/create.dto";
+import { currentBranchId } from "src/common/tenant/tenant.context";
+import { CreateHomeworkDto, UpdateHomeworkDto } from "./dto/create.dto";
+import { DEFAULT_HOURS, LATE_PENALTY_PERCENT, effectiveDeadline, lateMinutes, nextLessonStart, penalizedGrade } from "./deadline";
 import { HomeworkStatus, Role, Status } from "@prisma/client";
 import { HomeworkResultDto } from "./dto/homework.result.dto";
 
@@ -21,6 +25,7 @@ export class HomeworkService {
         id: true,
         title: true,
         file: true,
+        deadline: true,
         created_at: true,
         update_at: true,
         teachers: {
@@ -50,6 +55,7 @@ export class HomeworkService {
           title: el.title,
           file: el.file,
           created_at: el.created_at,
+          deadline: effectiveDeadline(el),
           update_at: el.update_at,
           user: el.users,
         };
@@ -59,6 +65,7 @@ export class HomeworkService {
           title: el.title,
           file: el.file,
           created_at: el.created_at,
+          deadline: effectiveDeadline(el),
           update_at: el.update_at,
           teacher: el.teachers,
         };
@@ -119,9 +126,14 @@ export class HomeworkService {
       throw new ForbiddenException("This lesson is not assigned to you");
     }
 
+    const { deadline_mode, deadline: deadlineRaw, ...rest } = payload;
+    const deadline = await this.resolveDeadline(payload.group_id, deadline_mode, deadlineRaw);
+
     await this.prisma.homework.create({
       data: {
-        ...payload,
+        ...rest,
+        title: rest.title.trim(),
+        deadline,
         file: filename,
         teacher_id: currentUser.role == "TEACHER" ? currentUser.id : null,
         user_id: currentUser.role != "TEACHER" ? currentUser.id : null,
@@ -159,6 +171,7 @@ export class HomeworkService {
         id: true,
         title: true,
         file: true,
+        deadline: true,
         created_at: true,
         lesson_id: true,
         lesson: {
@@ -193,16 +206,22 @@ export class HomeworkService {
         (ans) => ans.homeworkStatus === HomeworkStatus.CHECKED,
       ).length;
 
+      const deadline = effectiveDeadline(el);
       return {
         id: el.lesson?.id ?? el.lesson_id,
         topic: el.lesson?.topic ?? el.title,
         created_at: el.lesson?.created_at ?? el.created_at,
+        deadline,
+        homework_id: el.id,
+        answers_count: el.homeworkAnswerStudents.length,
         homework: [
           {
             id: el.id,
             title: el.title,
             file: el.file,
             created_at: el.created_at,
+            deadline,
+            answers_count: el.homeworkAnswerStudents.length,
             student_count: existStudentInGroup,
             homeworkPending: pendingCount,
             homeworkAccepted: checkedCount,
@@ -227,6 +246,11 @@ export class HomeworkService {
     homeworkId: number,
     status?: HomeworkStatus,
   ) {
+    const hwRow = await this.prisma.homework.findFirst({
+      where: { id: homeworkId }, select: { deadline: true, created_at: true },
+    });
+    const due = hwRow ? effectiveDeadline(hwRow) : null;
+    const late = (sent: Date) => (due ? lateMinutes(sent, due) : 0);
     if (status == HomeworkStatus.PENDING || status == HomeworkStatus.CHECKED) {
       const studentResults = await this.prisma.homeworkAnswerStudent.findMany({
         where: {
@@ -252,6 +276,8 @@ export class HomeworkService {
         data: studentResults.map((el) => ({
           ...el.students,
           sent_at: el.created_at,
+          late_minutes: late(el.created_at),
+          deadline: due,
         })),
       };
     } else if (
@@ -287,6 +313,8 @@ export class HomeworkService {
         data: studentResults.map((el) => ({
           ...el.homeworkAnswerStudent.students,
           sent_at: el.homeworkAnswerStudent.created_at,
+          late_minutes: late(el.homeworkAnswerStudent.created_at),
+          deadline: due,
         })),
       };
     }
@@ -365,9 +393,11 @@ export class HomeworkService {
         id: true,
         title: true,
         file: true,
+        deadline: true,
         created_at: true,
       }
     });
+    const homeworkDue = homework ? effectiveDeadline(homework) : null;
 
     const answer = await this.prisma.homeworkAnswerStudent.findFirst({
       where: {
@@ -383,6 +413,8 @@ export class HomeworkService {
           select: {
             id: true,
             grade: true,
+            raw_grade: true,
+            late_minutes: true,
             title: true,
             created_at: true,
             homeworkStatus: true,
@@ -423,7 +455,8 @@ export class HomeworkService {
       success: true,
       data: {
         ...(studentResult || {}),
-        homework,
+        late_minutes: studentResult && homeworkDue ? lateMinutes(studentResult.created_at, homeworkDue) : 0,
+        homework: homework ? { ...homework, deadline: homeworkDue } : homework,
         status,
         homeworkResult: latestResult,
       },
@@ -455,29 +488,148 @@ export class HomeworkService {
       orderBy: { id: "desc" },
     });
 
+    // Kechikkan javob: baho avtomatik 10% kamayadi (1 daqiqa kech ham). Qabul/qaytarish — ustoz qo'ygan baho bo'yicha
+    const lateMin = lateMinutes(answer.created_at, effectiveDeadline(hw));
+    const finalGrade = penalizedGrade(payload.grade, lateMin);
     const resultData = {
       homework_answer_id: payload.homework_answer_id,
       group_id: groupId,
       homework_id: homeworkId,
-      grade: payload.grade,
+      grade: finalGrade,
+      raw_grade: payload.grade,
+      late_minutes: lateMin,
       title: payload.title,
       teacher_id: currentUser.role == Role.TEACHER ? currentUser.id : null,
       user_id: currentUser.role != Role.TEACHER ? currentUser.id : null,
       homeworkStatus: payload.grade >= 60 ? HomeworkStatus.ACCEPTED : HomeworkStatus.REJECTED,
     };
 
-    // Ikkala yozuv bitta tranzaksiyada (xom klient: REFS yangi yozuvni ko'ra olmaydi)
-    await this.prisma.$raw().$transaction([
-      existing
-        ? this.prisma.$raw().homeworkResult.update({ where: { id: existing.id }, data: resultData })
-        : this.prisma.$raw().homeworkResult.create({ data: resultData }),
-      this.prisma.$raw().homeworkAnswerStudent.update({
+    // Natija, javob holati va uy ishi bonusi — bitta tranzaksiyada (xom klient: REFS yangi yozuvni ko'ra olmaydi)
+    const branchId = currentBranchId();
+    await this.prisma.$raw().$transaction(async (tx) => {
+      if (existing) await tx.homeworkResult.update({ where: { id: existing.id }, data: resultData });
+      else await tx.homeworkResult.create({ data: resultData });
+      await tx.homeworkAnswerStudent.update({
         where: { id: payload.homework_answer_id },
         data: { homeworkStatus: HomeworkStatus.CHECKED },
-      }),
-    ]);
+      });
+      // Uy ishi bonusi: faqat qabul qilingan (ustoz bahosi 60+) — olingan ball (−10% dan keyin) = bonus so'm.
+      // Baho o'zgarsa to'g'rilanadi; qaytarilsa olib tashlanadi. Faqat shu vaqtdan keyin qo'yilgan baholarga
+      const key = `hw:${payload.homework_answer_id}`;
+      const old = await tx.bonusTransaction.findUnique({ where: { source_key: key } });
+      const accepted = resultData.homeworkStatus === HomeworkStatus.ACCEPTED && finalGrade > 0;
+      const note = `📝 Uy ishi: ${hw.title.slice(0, 60)} — ${finalGrade} ball${lateMin > 0 ? " (kechikkan, −10%)" : ""}`;
+      if (!accepted) {
+        if (old) await tx.bonusTransaction.delete({ where: { id: old.id } });
+      } else if (old) {
+        if (old.amount !== finalGrade || old.note !== note) {
+          await tx.bonusTransaction.update({ where: { id: old.id }, data: { amount: finalGrade, note } });
+        }
+      } else {
+        await tx.bonusTransaction.create({
+          data: {
+            branch_id: branchId, student_id: answer.student_id, group_id: groupId, amount: finalGrade,
+            kind: "HOMEWORK", source_key: key, note, created_by: currentUser.id,
+          },
+        });
+      }
+    });
     return {
       success: true,
-      message: "Homework checked",
+      message: lateMin > 0
+        ? `Baholandi: ${payload.grade} − ${LATE_PENALTY_PERCENT}% (kechikkan) = ${finalGrade}`
+        : "Homework checked",
+      data: { grade: finalGrade, raw_grade: payload.grade, late_minutes: lateMin },
     };
-  }}
+  }
+
+  // ───────────── Muddat, tahrirlash, o'chirish ─────────────
+
+  /** Muddatni hisoblaydi: 24h (standart), 48h, keyingi dars yoki qo'lda kiritilgan sana */
+  private async resolveDeadline(groupId: number, mode?: string, raw?: string, from = new Date()): Promise<Date> {
+    const hours = (h: number) => new Date(from.getTime() + h * 3600_000);
+    if (mode === "custom" || (!mode && raw)) {
+      if (!raw) throw new BadRequestException("Muddat sanasini kiriting");
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) throw new BadRequestException("Muddat sanasi noto'g'ri");
+      if (d.getTime() < Date.now() + 10 * 60_000) throw new BadRequestException("Muddat kamida 10 daqiqadan keyin bo'lsin");
+      if (d.getTime() > Date.now() + 60 * 24 * 3600_000) throw new BadRequestException("Muddat 60 kundan oshmasin");
+      return d;
+    }
+    if (mode === "48h") return hours(48);
+    if (mode === "next_lesson") {
+      const group = await this.prisma.group.findFirst({
+        where: { id: groupId }, select: { week_day: true, start_time: true, day_times: true },
+      });
+      if (!group) throw new NotFoundException("Guruh topilmadi");
+      const next = nextLessonStart(group as any);
+      if (!next) throw new BadRequestException("Keyingi dars topilmadi. Muddatni qo'lda tanlang");
+      return next;
+    }
+    return hours(DEFAULT_HOURS);
+  }
+
+  private async loadForEdit(homeworkId: number, currentUser: { id: number; role: Role }) {
+    const hw = await this.prisma.homework.findFirst({
+      where: { id: homeworkId },
+      select: {
+        id: true, title: true, file: true, deadline: true, created_at: true, group_id: true, lesson_id: true,
+        groups: { select: { groupTeachers: { where: { status: Status.active }, select: { teacher_id: true } } } },
+        _count: { select: { homeworkAnswerStudents: true } },
+      },
+    });
+    if (!hw) throw new NotFoundException("Uyga vazifa topilmadi");
+    if (currentUser.role === Role.TEACHER && !hw.groups.groupTeachers.some((g) => g.teacher_id === currentUser.id)) {
+      throw new ForbiddenException("Bu guruh sizga biriktirilmagan");
+    }
+    return hw;
+  }
+
+  private async audit(currentUser: { id: number; role: Role }, action: string, id: number, before: unknown, after: unknown) {
+    await this.prisma.$raw().auditLog.create({
+      data: {
+        branch_id: currentBranchId(), actor_id: currentUser.id, actor_role: currentUser.role, action,
+        entity: "Homework", entity_id: id, before: (before ?? undefined) as any, after: (after ?? undefined) as any,
+      },
+    });
+  }
+
+  async updateHomework(
+    homeworkId: number,
+    payload: UpdateHomeworkDto,
+    currentUser: { id: number; role: Role },
+    filename?: string,
+  ) {
+    const hw = await this.loadForEdit(homeworkId, currentUser);
+    const data: { title?: string; deadline?: Date; file?: string | null } = {};
+    if (payload.title !== undefined) data.title = payload.title.trim();
+    if (payload.deadline_mode || payload.deadline) {
+      data.deadline = await this.resolveDeadline(hw.group_id, payload.deadline_mode, payload.deadline);
+    }
+    if (filename) data.file = filename;
+    else if (payload.remove_file === "true") data.file = null;
+    if (!Object.keys(data).length) throw new BadRequestException("O'zgartirish yo'q");
+
+    await this.prisma.homework.update({ where: { id: homeworkId }, data });
+    // eski faylni diskdan o'chiramiz (almashtirilgan yoki olib tashlangan bo'lsa)
+    if (hw.file && data.file !== undefined && data.file !== hw.file) {
+      await unlink(`./src/uploads/files/${hw.file}`).catch(() => {});
+    }
+    await this.audit(currentUser, "homework.update", homeworkId,
+      { title: hw.title, deadline: effectiveDeadline(hw), file: hw.file },
+      { ...data });
+    return { success: true, message: "Uyga vazifa saqlandi" };
+  }
+
+  async deleteHomework(homeworkId: number, currentUser: { id: number; role: Role }) {
+    const hw = await this.loadForEdit(homeworkId, currentUser);
+    if (hw._count.homeworkAnswerStudents > 0) {
+      throw new BadRequestException("Bu vazifaga javob yuborilgan, o'chirib bo'lmaydi. Tahrirlash mumkin");
+    }
+    await this.prisma.homework.delete({ where: { id: homeworkId } });
+    if (hw.file) await unlink(`./src/uploads/files/${hw.file}`).catch(() => {});
+    await this.audit(currentUser, "homework.delete", homeworkId,
+      { title: hw.title, lesson_id: hw.lesson_id, group_id: hw.group_id, file: hw.file }, null);
+    return { success: true, message: "Uyga vazifa o'chirildi" };
+  }
+}

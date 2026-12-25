@@ -376,6 +376,8 @@ model Homework {
   group_id   Int
   title      String
   file       String?
+  /// Topshirish muddati. NULL (eski vazifalar) = created_at + 48 soat
+  deadline   DateTime?
 
   created_at DateTime @default(now())
   update_at  DateTime @updatedAt
@@ -412,6 +414,10 @@ model HomeworkResult {
   group_id           Int
   homework_id        Int
   grade              Int
+  /// Ustoz qo'ygan asl baho (kechikkan bo'lsa grade = raw_grade − 10%). Eski yozuvlarda NULL
+  raw_grade          Int?
+  /// Javob muddatdan necha daqiqa kech yuborilgan (0 — o'z vaqtida)
+  late_minutes       Int            @default(0)
   title              String
   homeworkStatus     HomeworkStatus
 
@@ -713,6 +719,7 @@ enum BonusKind {
   MANUAL         // admin qo'lda bergan yoki ayirgan
   PURCHASE       // do'kondan xarid (manfiy) yoki bekor qilinganda qaytarilgan (musbat)
   EXAM           // imtihon natijasi uchun (90+ / 75+)
+  HOMEWORK       // qabul qilingan (60+) uy ishi: olingan ball = bonus so'm
 }
 
 /// Bonus so'm harakatlari (faqat do'konda ishlatiladi, oylik to'lovga o'tmaydi).

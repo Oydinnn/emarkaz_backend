@@ -40,4 +40,5 @@ export const BONUS_RULES = [
   { text: "Oyda hech qachon kech qolmadingiz", amount: BONUS.MONTH_PUNCTUAL },
   { text: "Imtihondan 90+ ball oldingiz", amount: BONUS.EXAM_90 },
   { text: "Imtihondan 75–89 ball oldingiz", amount: BONUS.EXAM_75 },
+  { text: "📝 Uy ishi qabul qilindi (60+): olgan balingizcha, masalan 80 ball → 80", amount: 100, amount_text: "+60…100" },
 ];

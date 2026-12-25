@@ -1,3 +1,4 @@
+import { effectiveDeadline } from "src/modules/homework/deadline";
 import {
   BadRequestException,
   ConflictException,
@@ -101,6 +102,8 @@ export class GroupsService {
         homework: {
           select: {
             lesson_id: true,
+            deadline: true,
+            created_at: true,
             homeworkAnswerStudents: {
               where: {
                 student_id: userId,
@@ -145,6 +148,8 @@ export class GroupsService {
       topic: lesson?.topic,
       created_at: lesson?.created_at,
       status: lesson?.status,
+      // Uyga vazifa muddati (ustoz belgilagan; eski vazifalarda berilgan vaqt + 48 soat)
+      deadline: lesson?.homework?.[0] ? effectiveDeadline(lesson.homework[0]) : null,
       videoCount: lesson?._count?.lessonVideos,
     }));
   }

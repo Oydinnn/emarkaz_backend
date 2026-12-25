@@ -1,3 +1,4 @@
+import { effectiveDeadline, lateMinutes } from "src/modules/homework/deadline";
 import {
   BadRequestException,
   ForbiddenException,
@@ -38,7 +39,7 @@ export class LessonsService {
       throw new NotFoundException("Lesson not found with this id");
     } 
 
-    const lessonHomeworks = await this.prisma.homework.findMany({
+    const lessonHomeworks = (await this.prisma.homework.findMany({
       where: {
         lesson_id: lessonId,
         group_id: groupId,
@@ -47,9 +48,10 @@ export class LessonsService {
         id: true,
         title: true,
         file: true,
+        deadline: true,
         created_at: true,
       },
-    });
+    })).map((h) => ({ ...h, deadline: effectiveDeadline(h) }));
 
     if(!lessonHomeworks.length){
       return {
@@ -58,7 +60,7 @@ export class LessonsService {
       };
     } 
 
-    const studentHomeworkAnswer = await this.prisma.homeworkAnswerStudent.findFirst({
+    const studentHomeworkAnswerRaw = await this.prisma.homeworkAnswerStudent.findFirst({
       where: {
         student_id: currentUser.id,
         homework_id: lessonHomeworks[0].id, // Предполагается, что у урока может быть только одна домашняя работа. Если их несколько, нужно будет адаптировать логику.
@@ -70,6 +72,9 @@ export class LessonsService {
         created_at: true,
       },
     });
+    const studentHomeworkAnswer = studentHomeworkAnswerRaw
+      ? { ...studentHomeworkAnswerRaw, late_minutes: lateMinutes(studentHomeworkAnswerRaw.created_at, lessonHomeworks[0].deadline) }
+      : null;
 
     if(!studentHomeworkAnswer){
       return {
@@ -90,6 +95,8 @@ export class LessonsService {
       select: { 
         id: true,
         grade: true,
+        raw_grade: true,
+        late_minutes: true,
         title: true,
         created_at: true,
         teachers: {

@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  Patch,
   Param,
   ParseIntPipe,
   Post,
@@ -21,7 +23,7 @@ import {
 } from "@nestjs/swagger";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { diskStorage } from "multer";
-import { CreateHomeworkDto } from "./dto/create.dto";
+import { CreateHomeworkDto, UpdateHomeworkDto } from "./dto/create.dto";
 import { HomeworkStatus, Role } from "@prisma/client";
 import { AuthGuard } from "src/common/guards/jwt-auth.guard";
 import { RolesGuard } from "src/common/guards/role.guard";
@@ -164,4 +166,37 @@ export class HomeworkController {
   ) {
     return this.homeworkService.getGroupHomework(groupId, req["user"]);
   }
+
+  @ApiOperation({ summary: `Uyga vazifani tahrirlash (matn, fayl, muddat) ${Role.ADMIN}, ${Role.TEACHER}` })
+  @ApiConsumes("multipart/form-data")
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @UseInterceptors(
+    FileInterceptor("file", {
+      storage: diskStorage({
+        destination: "./src/uploads/files",
+        filename: (req, file, cb) => {
+          cb(null, Date.now() + "." + file.mimetype.split("/")[1]);
+        },
+      }),
+    }),
+  )
+  @Patch("homework/:homeworkId")
+  updateHomework(
+    @Param("homeworkId", ParseIntPipe) homeworkId: number,
+    @Body() payload: UpdateHomeworkDto,
+    @Req() req: Request,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.homeworkService.updateHomework(homeworkId, payload, req["user"], file?.filename);
+  }
+
+  @ApiOperation({ summary: `Uyga vazifani o'chirish (javob yo'q bo'lsa) ${Role.ADMIN}, ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @Delete("homework/:homeworkId")
+  deleteHomework(@Param("homeworkId", ParseIntPipe) homeworkId: number, @Req() req: Request) {
+    return this.homeworkService.deleteHomework(homeworkId, req["user"]);
+  }
+
 }
