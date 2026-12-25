@@ -383,7 +383,7 @@ export class FinanceService {
 
   /**
    * Nechta dars sarflangan va nechta paket boshlangan.
-   * Paket birinchi oddiy darsdan (keldi yoki sababsiz) boshlanadi: faqat probniy darsi bor talabada qarz yo'q.
+   * Paket birinchi haqiqiy darsdan (✓ keldi) boshlanadi: faqat probniy yoki kelmagan talabada qarz yo'q.
    */
   private async packageUsage(tx: Tx, studentId: number, groupId: number, perPackage: number | null) {
     const n = perPackage && perPackage > 0 ? perPackage : 1;
@@ -399,12 +399,18 @@ export class FinanceService {
    * eski guruhdagi paketga tegishli (carry_charge_id). Qolganlari shu guruh paketlariga.
    */
   private async packageSplit(tx: Tx, studentId: number, groupId: number) {
-    const all = await this.packageLessons(tx, studentId, groupId);
+    let all = await this.packageLessons(tx, studentId, groupId);
     const member = await tx.studentGroup.findFirst({
       where: { student_id: studentId, group_id: groupId },
       select: { carry_lessons: true, carry_charge_id: true },
     });
     const carry = member?.carry_charge_id && member.carry_lessons ? member.carry_lessons : 0;
+    // Paket birinchi haqiqiy darsdan (✓) boshlanadi: undan oldingi sababsiz ✗ (masalan, probniydan keyin
+    // kelmagan) paketdan ayrilmaydi. Boshqa guruhdan o'tkazilgan talabaga tegmaydi (u eski paketni davom ettiradi)
+    if (!carry) {
+      const firstReal = all.findIndex((l) => l.present);
+      all = firstReal === -1 ? [] : all.slice(firstReal);
+    }
     return {
       carried: all.slice(0, carry),
       own: all.slice(carry),
