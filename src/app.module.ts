@@ -31,6 +31,7 @@ import { BonusModule } from './modules/bonus/bonus.module';
 import { ShopModule } from './modules/shop/shop.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { TeamModule } from './modules/team/team.module';
+import { TeacherScheduleModule } from './modules/schedule/schedule.module';
 import { TelegramModule } from './common/telegram/telegram.module';
 
 @Module({
@@ -100,6 +101,7 @@ import { TelegramModule } from './common/telegram/telegram.module';
     ShopModule,
     ExamsModule,
     TeamModule,
+    TeacherScheduleModule,
     HomeworkModule,
     SeederModule,
     FilesModule,

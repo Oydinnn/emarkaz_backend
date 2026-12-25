@@ -179,6 +179,7 @@ model Teacher {
   thanksReceived  TeacherThanks[]  @relation("ThanksTo")
   thanksSent      TeacherThanks[]  @relation("ThanksFrom")
   bonusTransactions TeacherBonus[]
+  busyTimes       TeacherBusy[]
   shopOrders      ShopOrder[]
   lessons         Lesson[]
   attendances     Attendance[]
@@ -907,4 +908,22 @@ model TeacherBonus {
 
   @@index([teacher_id, created_at])
   @@index([branch_id, kind])
+}
+
+/// Ustozlar grafigi: ustozning band vaqtlari (boshqa ish, yo'l va h.k.)
+model TeacherBusy {
+  id         Int      @id @default(autoincrement())
+  branch_id  Int
+  teacher_id Int
+  /// MONDAY ... SUNDAY
+  week_day   String
+  /// "HH:MM"
+  start_time String
+  end_time   String
+  title      String
+  created_at DateTime @default(now())
+
+  teacher Teacher @relation(fields: [teacher_id], references: [id], onDelete: Cascade)
+
+  @@index([branch_id, teacher_id])
 }
