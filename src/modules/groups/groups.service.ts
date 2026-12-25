@@ -1692,6 +1692,15 @@ export class GroupsService {
     const from = months.reduce((a, b) => (b < a ? b : a));
     const to = [todayKey.slice(0, 7), ...months].reduce((a, b) => (b > a ? b : a));
 
+    // Arizalardan: shu guruhga probniyga yozilganlar (ustoz oldindan biladi)
+    const trialLeads = await this.prisma.lead.findMany({
+      where: { trial_group_id: groupId, status: "TRIAL", student_id: { not: null } },
+      select: { student_id: true, trial_date: true },
+    });
+    const trialPlanned = new Map(
+      trialLeads.map((l) => [l.student_id!, l.trial_date ? tashkentDateKey(l.trial_date) : null]),
+    );
+
     return {
       success: true,
       data: {
@@ -1720,6 +1729,7 @@ export class GroupsService {
             joined_at: joinInfo.get(s.id)?.joined_at ?? null,
             billing_from: joinInfo.get(s.id)?.billing_from ?? null,
             transferred_from: joinInfo.get(s.id)?.transferred_from ?? null,
+            trial_planned: trialPlanned.has(s.id) ? (trialPlanned.get(s.id) ?? "") : null,
             records: monthRecords,
             excused: monthExcused,
             trial: monthTrial,

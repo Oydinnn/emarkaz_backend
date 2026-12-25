@@ -28,7 +28,7 @@ export class ScheduleService {
         id: true, full_name: true,
         groupTeachers: {
           where: { status: "active", group: { status: "active" } },
-          select: { group: { select: { courses: { select: { name: true } } } } },
+          select: { group: { select: { courses: { select: { id: true, name: true } } } } },
         },
       },
       orderBy: { full_name: "asc" },
@@ -38,6 +38,8 @@ export class ScheduleService {
       data: list.map((t) => ({
         id: t.id, full_name: t.full_name,
         courses: [...new Set(t.groupTeachers.map((g) => g.group.courses.name))],
+        course_items: [...new Map(t.groupTeachers.map((g) => [g.group.courses.id, g.group.courses.name])).entries()]
+          .map(([id, name]) => ({ id, name })),
       })),
     };
   }
@@ -187,4 +189,82 @@ export class ScheduleService {
       return { success: true, message: "Band vaqt o'chirildi" };
     });
   }
+
+  /**
+   * Bo'sh vaqt qidirish: berilgan kun va vaqtda darsi ham, band vaqti ham bo'lmagan ustozlar.
+   * courseId berilsa — faqat shu kursdan dars beradigan ustozlar.
+   */
+  async free(day: string, start: string, duration: number, courseId?: number) {
+    const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+    if (!DAYS.includes(day)) throw new BadRequestException("Kunni tanlang");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)) throw new BadRequestException("Vaqt SS:DD ko'rinishida bo'lsin");
+    if (!Number.isInteger(duration) || duration < 15 || duration > 600) {
+      throw new BadRequestException("Davomiylik 15–600 daqiqa bo'lsin");
+    }
+    const from = toMin(start);
+    const to = from + duration;
+
+    const teachers = await this.prisma.teacher.findMany({
+      where: { status: "active" },
+      select: {
+        id: true, full_name: true,
+        groupTeachers: {
+          where: { status: "active", group: { status: "active" } },
+          select: {
+            group: {
+              select: {
+                id: true, name: true, week_day: true, start_time: true, day_times: true,
+                courses: { select: { id: true, name: true, duration_hours: true } },
+              },
+            },
+          },
+        },
+        busyTimes: { where: { week_day: day }, select: { start_time: true, end_time: true, title: true } },
+      },
+      orderBy: { full_name: "asc" },
+    });
+
+    const rows = teachers
+      .map((t) => {
+        const groups = t.groupTeachers.map((g) => g.group);
+        const courses = [...new Map(groups.map((g) => [g.courses.id, g.courses.name])).entries()]
+          .map(([id, name]) => ({ id, name }));
+        const conflicts: { kind: "lesson" | "busy"; title: string; start: string; end: string; group_id?: number }[] = [];
+        let dayCount = 0;
+        for (const g of groups) {
+          if (!g.week_day.includes(day as any)) continue;
+          const st = ((g.day_times ?? {}) as Record<string, string>)[day] || g.start_time;
+          if (!/^\d{1,2}:\d{2}$/.test(st ?? "")) continue;
+          dayCount++;
+          const a = toMin(st);
+          const b = a + (g.courses.duration_hours > 0 ? g.courses.duration_hours : 60);
+          if (a < to && from < b) {
+            conflicts.push({ kind: "lesson", title: `${g.name} · ${g.courses.name}`, start: toTime(a), end: toTime(b), group_id: g.id });
+          }
+        }
+        for (const b of t.busyTimes) {
+          const a = toMin(b.start_time);
+          const e = toMin(b.end_time);
+          if (a < to && from < e) conflicts.push({ kind: "busy", title: b.title, start: b.start_time, end: b.end_time });
+        }
+        return {
+          id: t.id, full_name: t.full_name, courses,
+          teaches_course: courseId ? courses.some((c) => c.id === courseId) : true,
+          lessons_that_day: dayCount,
+          free: conflicts.length === 0,
+          conflicts,
+        };
+      })
+      .filter((r) => r.teaches_course);
+
+    return {
+      success: true,
+      data: {
+        day, start: toTime(from), end: toTime(to),
+        free: rows.filter((r) => r.free),
+        busy: rows.filter((r) => !r.free),
+      },
+    };
+  }
+
 }

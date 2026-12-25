@@ -157,6 +157,7 @@ model Student {
   bonuses            BonusTransaction[]
   shopOrders         ShopOrder[]
   examResults        ExamResult[]
+  leads              Lead[]
 }
 
 model Teacher {
@@ -215,6 +216,7 @@ model Course {
 
   branch Branch  @relation(fields: [branch_id], references: [id])
   groups Group[]
+  leads  Lead[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -268,6 +270,7 @@ model Group {
   lessonCancels LessonCancel[]
   attendanceComments AttendanceComment[]
   exams              Exam[]
+  trialLeads         Lead[]
 
   @@unique([branch_id, name])
   @@index([branch_id])
@@ -926,4 +929,42 @@ model TeacherBusy {
   teacher Teacher @relation(fields: [teacher_id], references: [id], onDelete: Cascade)
 
   @@index([branch_id, teacher_id])
+}
+
+enum LeadStatus {
+  NEW
+  TRIAL
+  JOINED
+  LOST
+}
+
+/// Arizalar (lidlar): qo'ng'iroq qilgan / yozilgan odamlar, probniy va natija
+model Lead {
+  id             Int        @id @default(autoincrement())
+  branch_id      Int
+  full_name      String
+  phone          String
+  age            Int?
+  course_id      Int?
+  /// Vaqt yoki ustoz istagi (erkin matn)
+  wish           String?
+  /// INSTAGRAM | TELEGRAM | FRIEND | WALKIN | OTHER
+  source         String     @default("OTHER")
+  note           String?
+  status         LeadStatus @default(NEW)
+  trial_group_id Int?
+  trial_date     DateTime?  @db.Date
+  student_id     Int?
+  lost_reason    String?
+  /// User.id (admin)
+  created_by     Int?
+  created_at     DateTime   @default(now())
+  updated_at     DateTime   @default(now())
+
+  course     Course?  @relation(fields: [course_id], references: [id], onDelete: SetNull)
+  trialGroup Group?   @relation(fields: [trial_group_id], references: [id], onDelete: SetNull)
+  student    Student? @relation(fields: [student_id], references: [id], onDelete: SetNull)
+
+  @@index([branch_id, status])
+  @@index([branch_id, phone])
 }

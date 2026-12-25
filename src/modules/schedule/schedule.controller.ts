@@ -20,6 +20,20 @@ export class ScheduleController {
     return this.schedule.teachers();
   }
 
+  @ApiOperation({ summary: `Bo'sh vaqt qidirish ${Role.ADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.ADMIN, Role.SUPERADMIN)
+  @Get("free")
+  free(
+    @Query("day") day: string,
+    @Query("start") start: string,
+    @Query("duration") duration?: string,
+    @Query("course_id") courseId?: string,
+  ) {
+    const c = courseId ? Number(courseId) : undefined;
+    return this.schedule.free(day, start, duration ? Number(duration) : 60, Number.isInteger(c) ? c : undefined);
+  }
+
   @ApiOperation({ summary: `Ustozning haftalik grafigi (ustoz — faqat o'ziniki)` })
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(Role.TEACHER, Role.ADMIN, Role.SUPERADMIN)

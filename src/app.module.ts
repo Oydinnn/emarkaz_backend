@@ -32,6 +32,7 @@ import { ShopModule } from './modules/shop/shop.module';
 import { ExamsModule } from './modules/exams/exams.module';
 import { TeamModule } from './modules/team/team.module';
 import { TeacherScheduleModule } from './modules/schedule/schedule.module';
+import { LeadsModule } from './modules/leads/leads.module';
 import { TelegramModule } from './common/telegram/telegram.module';
 
 @Module({
@@ -102,6 +103,7 @@ import { TelegramModule } from './common/telegram/telegram.module';
     ExamsModule,
     TeamModule,
     TeacherScheduleModule,
+    LeadsModule,
     HomeworkModule,
     SeederModule,
     FilesModule,
