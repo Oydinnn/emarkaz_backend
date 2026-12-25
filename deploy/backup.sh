@@ -13,7 +13,7 @@ find "$DIR" -name 'db_*.sql.gz' -mtime +14 -delete
 echo "Baza zaxirasi: $DIR/db_$STAMP.sql.gz ($(du -h "$DIR/db_$STAMP.sql.gz" | cut -f1))"
 
 # 7 = yakshanba
-if [ "$(date +%u)" = "7" ] || [ "${FORCE_UPLOADS:-0}" = "1" ]; then
+if [ "$(TZ=Asia/Tashkent date +%u)" = "7" ] || [ "${FORCE_UPLOADS:-0}" = "1" ]; then
   tar -czf "$DIR/uploads_$STAMP.tar.gz" -C "$BASE" uploads
   find "$DIR" -name 'uploads_*.tar.gz' -mtime +28 -delete
   echo "Fayllar zaxirasi: $DIR/uploads_$STAMP.tar.gz ($(du -h "$DIR/uploads_$STAMP.tar.gz" | cut -f1))"
