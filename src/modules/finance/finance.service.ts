@@ -109,6 +109,8 @@ export class FinanceService {
   private async joinShare(tx: Tx, branchId: number, studentId: number, groupId: number, month: string) {
     const none = {
       join_off: 0, join_left: 0, join_planned: 0, join_date: null as string | null, join_pending: false,
+      // true: talaba guruh ochilgan kundan bor (kech qo'shilmagan) — guruh oy o'rtasida ochilgan
+      join_from_start: false, group_start: null as string | null,
     };
     const group = await this.loadGroup(tx, branchId, groupId);
     if (group.courses.billing_type !== "MONTHLY") return none;
@@ -172,6 +174,7 @@ export class FinanceService {
     return {
       join_off: Math.round((net * (planned - left)) / planned),
       join_left: left, join_planned: planned, join_date: joinIso ?? createdIso, join_pending: !joinIso,
+      join_from_start: !!joinIso && joinIso <= startIso, group_start: startIso,
     };
   }
 
@@ -629,6 +632,7 @@ export class FinanceService {
         rows.push({
           month, price: r.price, discount: r.discount, credit: r.credit,
           join_off: r.join_off, join_left: r.join_left, join_planned: r.join_planned, join_pending: r.join_pending,
+          join_from_start: r.join_from_start, group_start: r.group_start,
           carry_in: r.carry_in, carried_next: r.carried_next,
           // Joriy oydan keyingi oyga o'tadigan pul ham "oldindan to'langan" hisobiga kiradi
           due: r.due, paid: r.paid, debt: r.debt, overpaid: r.overpaid + (month === thisMonth ? r.carried_next : 0),
@@ -910,6 +914,7 @@ export class FinanceService {
       price: number; discount: number;
       credit: number; credit_from: string | null; credit_dates: string[];
       join_off: number; join_left: number; join_planned: number; join_date: string | null; join_pending: boolean;
+      join_from_start: boolean; group_start: string | null;
       carry_in: number; carry_from: string | null;
       paid: number; payments: unknown[];
     };
@@ -929,6 +934,7 @@ export class FinanceService {
         credit_dates: cr.credit_dates,
         join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
         join_pending: cr.join_pending,
+        join_from_start: cr.join_from_start, group_start: cr.group_start,
         carry_in: cr.carry_in, carry_from: cr.carry_from,
         paid: this.paidSum(c.payments),
         payments: c.payments.map((p) => ({ ...p, created_by_name: adminName.get(p.created_by) ?? null })),
@@ -956,6 +962,7 @@ export class FinanceService {
           credit: cr.excused_amount, credit_from: cr.credit_from, credit_dates: cr.credit_dates,
           join_off: cr.join_off, join_left: cr.join_left, join_planned: cr.join_planned, join_date: cr.join_date,
         join_pending: cr.join_pending,
+        join_from_start: cr.join_from_start, group_start: cr.group_start,
           carry_in: cr.carry_in, carry_from: cr.carry_from,
           paid: 0, payments: [],
         });
