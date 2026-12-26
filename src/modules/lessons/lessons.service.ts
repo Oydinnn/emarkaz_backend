@@ -16,7 +16,7 @@ export class LessonsService {
   constructor(private prisma: PrismaService) {}
 
 
-  async getLessonHomeworks(groupId: number, lessonId: number, currentUser: { id: number }) {
+  async getLessonHomeworks(groupId: number, lessonId: number, currentUser: { id: number }, homeworkId?: number) {
     const existStudent = await this.prisma.studentGroup.findFirst({
       where: {
         student_id: currentUser.id,
@@ -51,6 +51,7 @@ export class LessonsService {
         deadline: true,
         created_at: true,
       },
+      orderBy: { created_at: "asc" },
     })).map((h) => ({ ...h, deadline: effectiveDeadline(h) }));
 
     if(!lessonHomeworks.length){
@@ -60,10 +61,21 @@ export class LessonsService {
       };
     } 
 
+    // Bir darsda bir nechta vazifa bo'lishi mumkin: ro'yxat (javob berilganmi) + tanlangani
+    const myAnswers = await this.prisma.homeworkAnswerStudent.findMany({
+      where: { student_id: currentUser.id, homework_id: { in: lessonHomeworks.map((h) => h.id) } },
+      select: { homework_id: true },
+    });
+    const answeredIds = new Set(myAnswers.map((a) => a.homework_id));
+    const all_homeworks = lessonHomeworks.map((h, i) => ({
+      id: h.id, index: i + 1, title: h.title.slice(0, 60), deadline: h.deadline, answered: answeredIds.has(h.id),
+    }));
+    const selected = lessonHomeworks.find((h) => h.id === homeworkId) ?? lessonHomeworks[0];
+
     const studentHomeworkAnswerRaw = await this.prisma.homeworkAnswerStudent.findFirst({
       where: {
         student_id: currentUser.id,
-        homework_id: lessonHomeworks[0].id, // Предполагается, что у урока может быть только одна домашняя работа. Если их несколько, нужно будет адаптировать логику.
+        homework_id: selected.id,
       },
       select: {
         id: true,
@@ -73,14 +85,15 @@ export class LessonsService {
       },
     });
     const studentHomeworkAnswer = studentHomeworkAnswerRaw
-      ? { ...studentHomeworkAnswerRaw, late_minutes: lateMinutes(studentHomeworkAnswerRaw.created_at, lessonHomeworks[0].deadline) }
+      ? { ...studentHomeworkAnswerRaw, late_minutes: lateMinutes(studentHomeworkAnswerRaw.created_at, selected.deadline) }
       : null;
 
     if(!studentHomeworkAnswer){
       return {
         success: true,
         data: {
-          homework: lessonHomeworks[0],
+          homework: selected,
+          all_homeworks,
           studentAnswer: null,
           homeworkResult: null
         },
@@ -117,7 +130,8 @@ export class LessonsService {
       return {
         success: true,
         data: {
-          homeworks: lessonHomeworks,
+          homework: selected,
+          all_homeworks,
           studentAnswer: studentHomeworkAnswer,
         },
       };
@@ -126,7 +140,8 @@ export class LessonsService {
       return {
         success: true,
         data: {
-          homeworks: lessonHomeworks[0],
+          homework: selected,
+          all_homeworks,
           studentAnswer: studentHomeworkAnswer,
           homeworkResult: homeworkResult
           },

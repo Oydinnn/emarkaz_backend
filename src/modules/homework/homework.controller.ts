@@ -22,7 +22,7 @@ import {
   ApiQuery,
 } from "@nestjs/swagger";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { diskStorage } from "multer";
+import { homeworkUploadOptions } from "./homework-upload";
 import { CreateHomeworkDto, UpdateHomeworkDto } from "./dto/create.dto";
 import { HomeworkStatus, Role } from "@prisma/client";
 import { AuthGuard } from "src/common/guards/jwt-auth.guard";
@@ -112,15 +112,7 @@ export class HomeworkController {
     },
   })
   @UseInterceptors(
-    FileInterceptor("file", {
-      storage: diskStorage({
-        destination: "./src/uploads/files",
-        filename: (req, file, cb) => {
-          const filename = Date.now() + "." + file.mimetype.split("/")[1];
-          cb(null, filename);
-        },
-      }),
-    }),
+    FileInterceptor("file", homeworkUploadOptions),
   )
   @Post("homework")
   createHomework(
@@ -172,14 +164,7 @@ export class HomeworkController {
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
   @UseInterceptors(
-    FileInterceptor("file", {
-      storage: diskStorage({
-        destination: "./src/uploads/files",
-        filename: (req, file, cb) => {
-          cb(null, Date.now() + "." + file.mimetype.split("/")[1]);
-        },
-      }),
-    }),
+    FileInterceptor("file", homeworkUploadOptions),
   )
   @Patch("homework/:homeworkId")
   updateHomework(

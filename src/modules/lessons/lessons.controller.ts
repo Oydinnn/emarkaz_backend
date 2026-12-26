@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { LessonsService } from './lessons.service';
 import { CreateLessonDto } from './dto/create.lesson.dto';
 import { Roles } from 'src/common/decorators/role';
@@ -22,9 +22,11 @@ export class LessonsController {
     getLessonHomeworks(
         @Param("groupId", ParseIntPipe) groupId : number,
         @Param("lessonId", ParseIntPipe) lessonId : number,
-        @Req() req : Request
+        @Req() req : Request,
+        @Query("homework_id") homeworkIdRaw?: string,
     ){
-        return this.lessonService.getLessonHomeworks(groupId, lessonId,req['user'])
+        const hid = homeworkIdRaw ? Number(homeworkIdRaw) : undefined
+        return this.lessonService.getLessonHomeworks(groupId, lessonId,req['user'], Number.isInteger(hid) ? hid : undefined)
     }
     
     
