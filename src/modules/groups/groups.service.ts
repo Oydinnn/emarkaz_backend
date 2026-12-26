@@ -1227,12 +1227,12 @@ export class GroupsService {
     );
 
     // Qo'shimcha dars (jadvalda yo'q kun) — saytdagi "qo'shimcha" belgisi bilan bir xil:
-    // oylik kursda "(bepul)", paket kursda shunchaki "Qo'shimcha dars". Izoh ko'rsatiladi,
+    // guruhga faqat "Qo'shimcha dars" deb yoziladi (bepul/to'lovli ko'rsatilmaydi). Izoh ko'rsatiladi,
     // odatiy dars vaqti bu kunga to'g'ri kelmasligi mumkin — vaqt yozilmaydi
     const extra = !group.week_day.includes(weekDay);
     const lines = [
       `📚 <b>${tgEscape(group.name)}</b> — ${d}.${m}.${y}, ${dayUz[weekDay]}${extra ? "" : ` ${timeForDay(group, weekDay)}`}`,
-      ...(extra ? [lesson.is_extra ? "➕ <b>Qo'shimcha dars (bepul)</b>" : "➕ <b>Qo'shimcha dars</b>"] : []),
+      ...(extra ? ["➕ <b>Qo'shimcha dars</b>"] : []),
       ...(extra && lesson.note ? [`💬 Izoh: ${tgEscape(lesson.note)}`] : []),
       ...(lesson.topic ? [`📝 Mavzu: ${tgEscape(lesson.topic)}`] : []),
       "",
