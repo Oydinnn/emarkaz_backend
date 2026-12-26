@@ -151,7 +151,9 @@ export class FinanceService {
     });
     const cancelled = new Set(cancels.map((c) => toIso(c.date)));
     const startIso = toIso(group.start_date);
-    const planned = plannedLessonCount(month, group.week_day, startIso, cancelled);
+    // Oydagi darslar oyning 1-kunidan sanaladi (guruh oy o'rtasida ochilgan bo'lsa ham):
+    // 1 dars narxi = oylik ÷ oydagi barcha dars kunlari
+    const planned = plannedLessonCount(month, group.week_day, b.first, cancelled);
     if (planned <= 0) return none;
     // Hali birorta haqiqiy darsga kelmagan (faqat qo'shilgan yoki probniy) — shu oy uchun to'lov yo'q
     const left = joinIso
@@ -240,7 +242,8 @@ export class FinanceService {
       where: { group_id: groupId, date: { gte: new Date(`${b.first}T00:00:00.000Z`), lte: new Date(`${b.last}T00:00:00.000Z`) } },
       select: { date: true },
     });
-    const planned = plannedLessonCount(prev, group.week_day, toIso(group.start_date), new Set(cancels.map((c) => toIso(c.date))));
+    // 1 dars narxi: o'tgan oydagi barcha dars kunlari (oyning 1-kunidan)
+    const planned = plannedLessonCount(prev, group.week_day, b.first, new Set(cancels.map((c) => toIso(c.date))));
     if (planned <= 0) return none;
 
     const prevCharge = await tx.studentCharge.findUnique({
@@ -1478,8 +1481,9 @@ export class FinanceService {
       // Eski qator o'sha paytdagi stavkada qoladi
       const rate = frozen.get(c.id) ?? { type: current!.type, value: Number(current!.value) };
       const paid = this.paidSum(c.payments);
+      // Oydagi barcha dars kunlari (oyning 1-kunidan) — talaba to'lovi bilan bir xil asos
       const planned = plannedLessonCount(
-        c.month, c.group.week_day, toIso(c.group.start_date), cancelledMap.get(c.group_id),
+        c.month, c.group.week_day, monthBounds(c.month).first, cancelledMap.get(c.group_id),
       );
       const attended = attendedMap.get(`${c.student_id}:${c.group_id}:${c.month}`) ?? 0;
       const total = earned(

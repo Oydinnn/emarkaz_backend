@@ -60,7 +60,8 @@ export function monthBounds(month: string) {
 
 /**
  * Shu oyda guruh jadvali (week_day) bo'yicha nechta dars kuni bor.
- * Guruh boshlanish sanasidan oldingi kunlar va bekor qilingan kunlar sanalmaydi.
+ * startIso dan oldingi kunlar va bekor qilingan kunlar sanalmaydi
+ * (oydagi jami darslar uchun startIso = oyning 1-kuni beriladi).
  */
 export function plannedLessonCount(
   month: string, weekDays: string[], startIso: string, cancelled: Set<string> = new Set(),
