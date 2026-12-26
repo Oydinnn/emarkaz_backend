@@ -8,7 +8,7 @@ import { unlink } from "fs/promises";
 import { PrismaService } from "src/core/database/prisma.service";
 import { currentBranchId } from "src/common/tenant/tenant.context";
 import { CreateHomeworkDto, UpdateHomeworkDto } from "./dto/create.dto";
-import { DEFAULT_HOURS, LATE_PENALTY_PERCENT, effectiveDeadline, lateMinutes, nextLessonStart, penalizedGrade } from "./deadline";
+import { DEFAULT_HOURS, LATE_PENALTY_PERCENT, effectiveDeadline, lateMinutes, nextLessonStart, penalizedGrade, plainText } from "./deadline";
 import { HomeworkStatus, Role, Status } from "@prisma/client";
 import { HomeworkResultDto } from "./dto/homework.result.dto";
 
@@ -518,7 +518,7 @@ export class HomeworkService {
       const key = `hw:${payload.homework_answer_id}`;
       const old = await tx.bonusTransaction.findUnique({ where: { source_key: key } });
       const accepted = resultData.homeworkStatus === HomeworkStatus.ACCEPTED && finalGrade > 0;
-      const note = `📝 Uy ishi: ${hw.title.slice(0, 60)} — ${finalGrade} ball${lateMin > 0 ? " (kechikkan, −10%)" : ""}`;
+      const note = `📝 Uy ishi: ${plainText(hw.title, 60)} — ${finalGrade} ball${lateMin > 0 ? " (kechikkan, −10%)" : ""}`;
       if (!accepted) {
         if (old) await tx.bonusTransaction.delete({ where: { id: old.id } });
       } else if (old) {

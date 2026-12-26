@@ -48,3 +48,14 @@ export function nextLessonStart(
   }
   return null;
 }
+
+/** Uyga vazifa matni HTML bo'lishi mumkin (muharrirdan): qisqa oddiy matn (xabarlar, ro'yxatlar uchun) */
+export function plainText(html: string, max = 80): string {
+  const t = String(html || "")
+    .replace(/<(br|\/p|\/li|\/h[12]|\/pre|\/blockquote)\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}

@@ -18,7 +18,7 @@ export class CreateHomeworkDto {
     @ApiProperty()
     @IsString()
     @MinLength(1, { message: "Vazifa matnini yozing" })
-    @MaxLength(5000)
+    @MaxLength(20000)
     title: string
 
     @ApiPropertyOptional({ enum: DEADLINE_MODES, description: "Berilmasa 24 soat" })
@@ -37,7 +37,7 @@ export class UpdateHomeworkDto {
     @IsOptional()
     @IsString()
     @MinLength(1, { message: "Vazifa matnini yozing" })
-    @MaxLength(5000)
+    @MaxLength(20000)
     title?: string
 
     @ApiPropertyOptional({ enum: DEADLINE_MODES })

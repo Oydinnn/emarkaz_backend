@@ -1,4 +1,4 @@
-import { effectiveDeadline, lateMinutes } from "src/modules/homework/deadline";
+import { effectiveDeadline, lateMinutes, plainText } from "src/modules/homework/deadline";
 import {
   BadRequestException,
   ForbiddenException,
@@ -68,7 +68,7 @@ export class LessonsService {
     });
     const answeredIds = new Set(myAnswers.map((a) => a.homework_id));
     const all_homeworks = lessonHomeworks.map((h, i) => ({
-      id: h.id, index: i + 1, title: h.title.slice(0, 60), deadline: h.deadline, answered: answeredIds.has(h.id),
+      id: h.id, index: i + 1, title: plainText(h.title, 60), deadline: h.deadline, answered: answeredIds.has(h.id),
     }));
     const selected = lessonHomeworks.find((h) => h.id === homeworkId) ?? lessonHomeworks[0];
 

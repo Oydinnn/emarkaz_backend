@@ -14,6 +14,7 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { HomeworkService } from "./homework.service";
+import { HomeworkStatsService } from "./homework-stats.service";
 import {
   ApiBearerAuth,
   ApiBody,
@@ -33,7 +34,26 @@ import { HomeworkResultDto } from "./dto/homework.result.dto";
 @ApiBearerAuth()
 @Controller()
 export class HomeworkController {
-  constructor(private readonly homeworkService: HomeworkService) {}
+  constructor(
+    private readonly homeworkService: HomeworkService,
+    private readonly stats: HomeworkStatsService,
+  ) {}
+
+  @ApiOperation({ summary: `Tekshirilmagan javoblar (ustoz — o'z guruhlari) ${Role.ADMIN}, ${Role.TEACHER}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN, Role.TEACHER)
+  @Get("homework/pending-summary")
+  pendingSummary(@Req() req: Request) {
+    return this.stats.pendingSummary(req["user"]);
+  }
+
+  @ApiOperation({ summary: `Uy vazifa hisoboti (oy bo'yicha) ${Role.ADMIN}` })
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles(Role.SUPERADMIN, Role.ADMIN)
+  @Get("homework/report")
+  report(@Query("month") month?: string) {
+    return this.stats.report(month);
+  }
 
   @ApiOperation({
     summary: `${Role.STUDENT}`,
