@@ -171,10 +171,14 @@ export class FinanceService {
       ? Number(charge.discount_amount)
       : (await this.discountFor(tx, studentId, groupId, month, price)).discount_amount;
     const net = Math.max(0, price - discount);
+    // Guruh ochilgandan o'quvchi kelgan kungacha birorta dars o'tib ketmagan bo'lsa —
+    // u guruh ochilgandan beri bor (kech qo'shilmagan). Ochilish sanasi dars kuni bo'lmasa ham to'g'ri
+    const fromStart = !!joinIso && left === plannedLessonCount(month, group.week_day, startIso, cancelled);
     return {
       join_off: Math.round((net * (planned - left)) / planned),
       join_left: left, join_planned: planned, join_date: joinIso ?? createdIso, join_pending: !joinIso,
-      join_from_start: !!joinIso && joinIso <= startIso, group_start: startIso,
+      // group_start: guruhning birinchi dars kuni (bazadagi ochilish sanasi dars kuni bo'lmasligi mumkin)
+      join_from_start: fromStart, group_start: fromStart ? joinIso : startIso,
     };
   }
 
